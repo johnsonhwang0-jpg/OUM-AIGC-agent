@@ -48,9 +48,9 @@ export interface VersionEntry {
 export const VERSION_HISTORY: VersionEntry[] = [
   {
     version: "1.3.9",
-    updatedAt: "",
-    gitCommit: "",
-    note: "", // 提交后回填 commit 真实标题
+    updatedAt: "2026-07-02 17:08:58",
+    gitCommit: "57b36c9",
+    note: "feat: persist AI workflow settings across browsers",
     changes: [
       "新增 ai_entry_model_settings 数据库表（schema v8），Slice/Script/Build 三个 AI 调用入口的 provider+model 改由服务端全局保存，解决多浏览器配置不一致问题。",
       "新增 ai-entry-model-settings.ts 共享契约：定义 valid call sites（slice/script/build）、非空规范化、默认值（deepseek/deepseek-v4-flash）和 bootstrap 合并行为。",
