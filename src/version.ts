@@ -38,8 +38,8 @@ export interface VersionEntry {
 export const VERSION_HISTORY: VersionEntry[] = [
   {
     version: "1.3.7",
-    updatedAt: "",
-    gitCommit: "",
+    updatedAt: "2026-07-02 12:52:20 +0800",
+    gitCommit: "010adab",
     changes: [
       "新建项目新增 Upload PDF / Paste Text 输入来源选择，并持久化 sourceType。",
       "Paste Text 明确限定为单章节教材：不识别目录、不执行智能切片，创建唯一默认模块后跳过 Preview 与 Slice，直接进入 Extract。",
