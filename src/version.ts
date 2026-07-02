@@ -38,8 +38,8 @@ export interface VersionEntry {
 export const VERSION_HISTORY: VersionEntry[] = [
   {
     version: "1.3.8",
-    updatedAt: "",
-    gitCommit: "",
+    updatedAt: "2026-07-02 13:30:12 +0800",
+    gitCommit: "e500394",
     changes: [
       "Prompt Management 新增全局生成要求：Output Language 支持简体中文、繁体中文、英文，Audience Description 支持自由输入。",
       "Audience Description 自动保存历史、按规范化文本去重并按最近使用排序，可从历史复用或删除。",
