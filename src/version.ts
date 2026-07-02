@@ -48,9 +48,9 @@ export interface VersionEntry {
 export const VERSION_HISTORY: VersionEntry[] = [
   {
     version: "1.3.10",
-    updatedAt: "",
-    gitCommit: "",
-    note: "",
+    updatedAt: "2026-07-02 19:19:39",
+    gitCommit: "4c91524",
+    note: "fix: auto mode respects DB model settings, cascade delete, remove dead code",
     changes: [
       "修复自动模式（启动/恢复/重试）硬编码 deepseek-v4-flash 模型的问题：orchestrator 移除整个 model 参数透传链路，三个阶段改由 server.ts 端点统一从 ai_entry_model_settings 表读取模型，与手动模式行为一致。",
       "修复删除项目时残留孤立数据的问题：deleteProject 补齐 extracted_content 和 generated_app_code 两张表的级联删除（sql.js 默认不启用外键级联）。",
