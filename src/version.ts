@@ -12,7 +12,7 @@
 // 由 vite.config.ts 的 define 注入；tsc --noEmit 时声明可见
 declare const __BUILD_TIME__: string | undefined;
 
-export const APP_VERSION = "1.3.6";
+export const APP_VERSION = "1.3.7";
 // 构建时自动注入；兜底用于非 Vite 环境（如纯 tsc）
 export const VERSION_UPDATED_AT =
   typeof __BUILD_TIME__ !== "undefined"
@@ -36,6 +36,16 @@ export interface VersionEntry {
  * 版本历史（最新在前）
  */
 export const VERSION_HISTORY: VersionEntry[] = [
+  {
+    version: "1.3.7",
+    updatedAt: "",
+    gitCommit: "",
+    changes: [
+      "新建项目新增 Upload PDF / Paste Text 输入来源选择，并持久化 sourceType。",
+      "Paste Text 明确限定为单章节教材：不识别目录、不执行智能切片，创建唯一默认模块后跳过 Preview 与 Slice，直接进入 Extract。",
+      "PDF 与 Text 使用独立提取适配器，但统一写入 extracted_content，后续 Script 与 Build App 沿用现有数据契约。",
+    ],
+  },
   {
     version: "1.3.6",
     updatedAt: "2026-07-01 14:41:19",

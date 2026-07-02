@@ -7,7 +7,7 @@ const DB_PATH = path.join(process.cwd(), "booktogame.db");
 const DB_BACKUP_DIR = path.join(process.cwd(), ".db-backups");
 
 // 数据库 schema 版本号，每次修改 schema 时递增
-const CURRENT_SCHEMA_VERSION = 4;
+const CURRENT_SCHEMA_VERSION = 6;
 
 /**
  * 在修改数据库 schema 前创建备份
@@ -86,6 +86,7 @@ export interface Project {
   rawBlueprintData: string; // AI返回的原始切片数据 JSON
   executionMode?: "auto" | "manual"; // 项目级执行模式偏好
   pdfPageOffset?: number; // 印刷页→物理页偏移量（前端 calculateAutoPageOffset 算出后存 DB）
+  sourceType?: "pdf" | "text";
   createdAt: string;
   updatedAt: string;
 }
@@ -490,6 +491,12 @@ async function initDatabase(): Promise<Database> {
     setSchemaVersion(database, 5);
   }
 
+  // v5 → v6: 项目输入源支持 PDF 与粘贴文本
+  if (currentVersion < 6) {
+    safeAlter(database, `ALTER TABLE projects ADD COLUMN sourceType TEXT DEFAULT 'pdf'`, "projects.sourceType");
+    setSchemaVersion(database, 6);
+  }
+
   saveDatabase(database);
   return database;
 }
@@ -516,15 +523,16 @@ export async function createProject(
   directoryItems?: string,
   modules?: string,
   aiMeta?: string,
-  rawBlueprintData?: string
+  rawBlueprintData?: string,
+  sourceType: "pdf" | "text" = "pdf"
 ): Promise<Project> {
   const database = await getDatabase();
   const id = `proj-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
   const now = new Date().toISOString();
 
   database.run(
-    `INSERT INTO projects (id, name, pdfFileName, pdfData, bookTitle, bookContentText, directoryItems, modules, aiMeta, rawBlueprintData, createdAt, updatedAt)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO projects (id, name, pdfFileName, pdfData, bookTitle, bookContentText, directoryItems, modules, aiMeta, rawBlueprintData, sourceType, createdAt, updatedAt)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       id,
       name,
@@ -536,6 +544,7 @@ export async function createProject(
       modules || "",
       aiMeta || "",
       rawBlueprintData || "",
+      sourceType,
       now,
       now
     ]
@@ -554,6 +563,7 @@ export async function createProject(
     modules: modules || "",
     aiMeta: aiMeta || "",
     rawBlueprintData: rawBlueprintData || "",
+    sourceType,
     createdAt: now,
     updatedAt: now
   };
@@ -561,7 +571,7 @@ export async function createProject(
 
 export async function updateProject(
   id: string,
-  updates: Partial<Pick<Project, "name" | "bookTitle" | "bookContentText" | "directoryItems" | "modules" | "pdfFileName" | "pdfData" | "aiMeta" | "rawBlueprintData" | "executionMode" | "pdfPageOffset">>
+  updates: Partial<Pick<Project, "name" | "bookTitle" | "bookContentText" | "directoryItems" | "modules" | "pdfFileName" | "pdfData" | "aiMeta" | "rawBlueprintData" | "executionMode" | "pdfPageOffset" | "sourceType">>
 ): Promise<void> {
   const database = await getDatabase();
   const now = new Date().toISOString();
@@ -612,6 +622,10 @@ export async function updateProject(
   if (updates.pdfPageOffset !== undefined) {
     fields.push("pdfPageOffset = ?");
     values.push(updates.pdfPageOffset);
+  }
+  if (updates.sourceType !== undefined) {
+    fields.push("sourceType = ?");
+    values.push(updates.sourceType);
   }
 
   if (fields.length === 0) return;
@@ -673,6 +687,10 @@ export async function getProject(id: string): Promise<Project | null> {
       const val = idx >= 0 ? (matchingRow[idx] as number) : 0;
       return typeof val === "number" ? val : 0;
     })(),
+    sourceType: ((): "pdf" | "text" => {
+      const idx = columns.indexOf("sourceType");
+      return idx >= 0 && matchingRow[idx] === "text" ? "text" : "pdf";
+    })(),
     createdAt: matchingRow[columns.indexOf("createdAt")] as string,
     updatedAt: matchingRow[columns.indexOf("updatedAt")] as string
   };
@@ -710,6 +728,10 @@ export async function getAllProjects(): Promise<Project[]> {
       const idx = columns.indexOf("pdfPageOffset");
       const val = idx >= 0 ? (row[idx] as number) : 0;
       return typeof val === "number" ? val : 0;
+    })(),
+    sourceType: ((): "pdf" | "text" => {
+      const idx = columns.indexOf("sourceType");
+      return idx >= 0 && row[idx] === "text" ? "text" : "pdf";
     })(),
     createdAt: row[columns.indexOf("createdAt")] as string,
     updatedAt: row[columns.indexOf("updatedAt")] as string

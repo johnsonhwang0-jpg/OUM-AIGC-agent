@@ -769,12 +769,12 @@ app.get("/api/projects/:id", async (req, res) => {
 
 app.post("/api/projects", async (req, res) => {
   try {
-    const { name, pdfFileName, pdfData, bookTitle, bookContentText, directoryItems, modules } = req.body;
+    const { name, pdfFileName, pdfData, bookTitle, bookContentText, directoryItems, modules, aiMeta, rawBlueprintData, sourceType } = req.body;
     console.log("📥 POST /api/projects called with:", { name, pdfFileName: pdfFileName ? "yes" : "no", pdfData: pdfData ? "yes" : "no" });
     if (!name) {
       return res.status(400).json({ error: "Project name is required" });
     }
-    const project = await createProject(name, pdfFileName, pdfData, bookTitle, bookContentText, directoryItems, modules);
+    const project = await createProject(name, pdfFileName, pdfData, bookTitle, bookContentText, directoryItems, modules, aiMeta, rawBlueprintData, sourceType === "text" ? "text" : "pdf");
     console.log("✅ Project created in DB:", project.id);
     res.json(project);
   } catch (error) {
@@ -785,8 +785,8 @@ app.post("/api/projects", async (req, res) => {
 
 app.put("/api/projects/:id", projectWriteLock, async (req, res) => {
   try {
-    const { name, bookTitle, bookContentText, directoryItems, modules, pdfFileName, pdfData, aiMeta, rawBlueprintData, pdfPageOffset, executionMode } = req.body;
-    await updateProject(req.params.id, { name, bookTitle, bookContentText, directoryItems, modules, pdfFileName, pdfData, aiMeta, rawBlueprintData, pdfPageOffset, executionMode });
+    const { name, bookTitle, bookContentText, directoryItems, modules, pdfFileName, pdfData, aiMeta, rawBlueprintData, pdfPageOffset, executionMode, sourceType } = req.body;
+    await updateProject(req.params.id, { name, bookTitle, bookContentText, directoryItems, modules, pdfFileName, pdfData, aiMeta, rawBlueprintData, pdfPageOffset, executionMode, sourceType });
     res.json({ success: true });
   } catch (error) {
     console.error("Failed to update project:", error);
@@ -983,7 +983,7 @@ app.post("/api/parse-book", async (req, res) => {
   const sliceProvider = req.body?.provider || "deepseek";
   const sliceModel = req.body?.model || "deepseek-v4-flash";
   try {
-    const { title, fullText, directoryStructure, systemPrompt, userPromptTemplate } = req.body;
+    const { title, fullText, directoryStructure, systemPrompt, userPromptTemplate, sourceType } = req.body;
 
     // Log the dynamic data being received from frontend
     console.log("\n📚 ========== PARSE BOOK API CALL ==========");
@@ -1016,6 +1016,9 @@ app.post("/api/parse-book", async (req, res) => {
                        '    ';
         directoryText += `${indent}${item.title}${pageStr}\n`;
       });
+      if (sourceType === "text" && fullText?.trim()) {
+        directoryText += `\n【用户粘贴的教材原文】\n${String(fullText).slice(0, 30000)}\n`;
+      }
     } else {
       return res.status(400).json({ error: "未提供有效的目录数据，无法进行切片。请先上传或选择课本。" });
     }
@@ -1109,7 +1112,8 @@ designRationale 	 描述2-3个综合应用场景，说明完整的问题场景
       finalPromptMessage = applyPromptTemplate(userPromptTemplate, {
         title,
         bookTitle: title,
-        directoryText
+        directoryText,
+        fullText: fullText || ""
       });
     } else {
       finalPromptMessage = promptMessage;

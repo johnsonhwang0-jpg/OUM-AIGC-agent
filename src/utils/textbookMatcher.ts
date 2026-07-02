@@ -1,4 +1,5 @@
 import { BookModule, DirectoryItem, ExtractedImage } from "../types";
+import { extractTextModuleContent } from "../../shared/textSource";
 
 /**
  * 从 Base64 PDF 按需提取指定页的文本+格式信息
@@ -913,8 +914,14 @@ export async function getExtractedTextForModuleAsync(
   pdfPagesText?: string[],
   pdfPageOffset: number = 0,
   onProgress?: (msg: string) => void,
-  projectId?: string
+  projectId?: string,
+  sourceType: "pdf" | "text" = "pdf"
 ): Promise<{ mappedPages: string; extractedOriginalText: string; extractedImages?: ExtractedImage[] }> {
+  if (sourceType === "text") {
+    const result = extractTextModuleContent({ fullText, module: mod, directoryItems });
+    return { mappedPages: result.mappedRange, extractedOriginalText: result.content };
+  }
+
   const covered = (mod.coveredChapters || "").trim();
   if (!covered) {
     return { mappedPages: "暂未关联到页码", extractedOriginalText: "### 📑 章节覆盖信息缺失\n\n请先在第二阶段配置该单元对应的教材章节覆盖范围（例如：`1.1` 或 `2.1-2.2`）。" };

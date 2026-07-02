@@ -37,6 +37,7 @@ import {
   trimExtractedContent,
   type PageRef,
 } from "./shared/textbookMatcher.js";
+import { extractTextModuleContent } from "./shared/textSource.js";
 
 // ==================== 类型 ====================
 
@@ -383,8 +384,36 @@ async function runSliceExtract(
         await saveExtractedContent(projectId, slice.id, extractedContent);
       });
     }
+  } else if (proj?.sourceType === "text" && proj.bookContentText?.trim()) {
+    const allExtracts = existingExtracts ?? (await (await import("./database.js")).getExtractedContents(projectId));
+    const matchedExtract = allExtracts.find(e => e.moduleId === slice.id);
+    if (matchedExtract?.content) {
+      extractedContent = matchedExtract.content;
+      const existingTasks = await getTasksForSlice(jobId, slice.id);
+      let skipTask = existingTasks.find(t => t.stage === "extract") || null;
+      if (!skipTask) {
+        skipTask = await createAutomationTask({
+          jobId, projectId, moduleId: slice.id, sliceId: slice.sliceId || null, sliceTitle: slice.title, stage: "extract",
+        });
+      }
+      await updateAutomationTask(skipTask.id, { status: "skipped", finishedAt: new Date().toISOString() });
+      emit(jobId, { event: "task_complete", data: { taskId: skipTask.id, moduleId: slice.id, sliceId: slice.sliceId, stage: "extract", status: "skipped" } });
+    } else {
+      const existingTasks = await getTasksForSlice(jobId, slice.id);
+      const extractTask = existingTasks.find(t => t.stage === "extract") || null;
+      await runTaskWithRetry(jobId, projectId, slice, "extract", extractTask, async () => {
+        const result = extractTextModuleContent({
+          fullText: proj.bookContentText,
+          module: slice,
+          directoryItems,
+        });
+        extractedContent = result.content.trim();
+        if (!extractedContent) throw new Error("粘贴文本提取内容为空");
+        await saveExtractedContent(projectId, slice.id, extractedContent);
+      });
+    }
   } else {
-    // 无 PDF（模板书），跳过提取，使用默认内容
+    // 无可用教材来源（模板书），跳过提取，使用默认内容
     const skipTask = await createAutomationTask({
       jobId, projectId, moduleId: slice.id, sliceId: slice.sliceId || null, sliceTitle: slice.title, stage: "extract",
     });
@@ -626,6 +655,7 @@ async function ensureModulesGenerated(
   const result = await internalPost("/api/parse-book", {
     title: project.bookTitle || project.name || "未命名教材",
     fullText: project.bookContentText || "",
+    sourceType: project.sourceType || "pdf",
     directoryStructure: directoryItems,
     systemPrompt: smartSplitPrompt.systemPrompt,
     userPromptTemplate: smartSplitPrompt.userPromptTemplate,

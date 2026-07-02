@@ -142,6 +142,8 @@ export interface DirectoryItem {
   title: string;
   page?: string;
   level: number;
+  sourceStart?: number;
+  sourceEnd?: number;
 }
 
 export interface GameSessionState {

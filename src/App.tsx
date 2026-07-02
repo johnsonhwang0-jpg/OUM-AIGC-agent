@@ -496,6 +496,7 @@ designRationale: 描述2-3个综合应用场景，说明完整的问题场景
   const [pdfReaderLoading, setPdfReaderLoading] = useState<boolean>(false);
   const [pdfPageOffset, setPdfPageOffset] = useState<number>(0);
   const [pdfData, setPdfData] = useState<string | null>(null);
+  const [sourceType, setSourceType] = useState<"pdf" | "text">("pdf");
 
   // Project Management State
   const [currentProjectId, setCurrentProjectId] = useState<string | null>(null);
@@ -571,7 +572,7 @@ designRationale: 描述2-3个综合应用场景，说明完整的问题场景
   useEffect(() => {
     // 有活跃自动化任务时由后端 orchestrator 处理 extract，前端跳过避免并发
     if (automationJobId) return;
-    if (activeStep !== 3 || !pdfData || modules.length === 0 || batchExtractingRef.current) return;
+    if (activeStep !== 3 || (sourceType === "pdf" && !pdfData) || modules.length === 0 || batchExtractingRef.current) return;
 
     const extractAll = async () => {
       batchExtractingRef.current = true;
@@ -587,7 +588,8 @@ designRationale: 描述2-3个综合应用场景，说明完整的问题场景
             pdfPagesText.length > 0 ? pdfPagesText : undefined,
             pdfPageOffset,
             undefined,
-            currentProjectId
+            currentProjectId,
+            sourceType
           );
           setExtractedModules(prev => ({ ...prev, [mod.id]: result.extractedOriginalText }));
           
@@ -614,7 +616,7 @@ designRationale: 描述2-3个综合应用场景，说明完整的问题场景
     };
 
     extractAll();
-  }, [activeStep, pdfData, modules, currentProjectId, automationJobId]);
+  }, [activeStep, pdfData, modules, currentProjectId, automationJobId, sourceType]);
 
   // 当切换选中模块时，从缓存中读取原文内容和图片
   useEffect(() => {
@@ -733,6 +735,7 @@ designRationale: 描述2-3个综合应用场景，说明完整的问题场景
       setBookContentText(project.bookContentText || "");
       setPdfFileName(project.pdfFileName || "");
       setPdfData(project.pdfData || null);
+      setSourceType(project.sourceType === "text" ? "text" : "pdf");
       // 视图不再按 executionMode 决定：默认进 steps，若有活跃 job 则进 task-manager
       setPdfPageOffset(typeof project.pdfPageOffset === "number" ? project.pdfPageOffset : 0);
       setProjectInfo({
@@ -935,9 +938,10 @@ designRationale: 描述2-3个综合应用场景，说明完整的问题场景
     setDirectoryItems(result.directoryItems);
     setPdfFileName(result.pdfFileName);
     setPdfData(result.pdfData);
+    setSourceType(result.sourceType);
     setPdfPagesText(result.pdfPagesText);
     setPdfPageOffset(result.pdfPageOffset);
-    setModules([]); // 新建项目无切片
+    setModules(result.modules);
     setProjectInfo({
       id: result.projectId,
       name: result.bookTitle || "",
@@ -945,10 +949,11 @@ designRationale: 描述2-3个综合应用场景，说明完整的问题场景
       pdfFileName: result.pdfFileName || "",
       createdAt: new Date().toISOString(),
     });
-    setActiveStep(1); // Preview 步骤：创建后停在预览页，由用户点"下一步"触发后续流程
+    // PDF 仍从 Preview 开始；粘贴文本被定义为单章节输入，已自带一个默认切片，直接进入 Extract。
+    setActiveStep(result.sourceType === "text" ? 3 : 1);
 
     // 持久化 pdfPageOffset 到 DB，后端 orchestrator 读取后用于自动模式 extract 页码对齐
-    if (result.projectId && typeof result.pdfPageOffset === "number") {
+    if (result.sourceType === "pdf" && result.projectId && typeof result.pdfPageOffset === "number") {
       fetch(`/api/projects/${result.projectId}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
@@ -1391,6 +1396,8 @@ designRationale: 描述2-3个综合应用场景，说明完整的问题场景
     // 构造API请求数据 - 完全使用当前状态值
     const requestPayload: any = {
       title: bookTitle,
+      fullText: bookContentText,
+      sourceType,
       directoryStructure: directoryItems,
       provider: sliceModelConfig.provider,
       model: sliceModelConfig.model
@@ -1669,7 +1676,8 @@ designRationale: 描述2-3个综合应用场景，说明完整的问题场景
         pdfPagesText.length > 0 ? pdfPagesText : undefined,
         pdfPageOffset,
         undefined,
-        currentProjectId
+        currentProjectId,
+        sourceType
       );
 
       const userPrompt = `Book: ${bookTitle}
@@ -3791,7 +3799,7 @@ API地址：https://api.deepseek.com/chat/completions`}
                         </button>
                       </div>
                     )}
-                    <div className="flex items-center gap-1.5 bg-cyan-500/10 border border-cyan-500/30 px-2 py-0.5 rounded-full">
+                    {sourceType === "pdf" && <div className="flex items-center gap-1.5 bg-cyan-500/10 border border-cyan-500/30 px-2 py-0.5 rounded-full">
                       <span className="text-[9px] text-cyan-300 font-semibold select-none">{language === "en" ? "Page" : "页码"}</span>
                       <input 
                         type="text" 
@@ -3804,13 +3812,18 @@ API地址：https://api.deepseek.com/chat/completions`}
                         placeholder="P.X-Y"
                         className="w-16 bg-transparent border-0 outline-none font-mono text-[10px] font-bold text-cyan-400 text-center placeholder:text-cyan-600"
                       />
-                    </div>
-                    {activeModule && pdfData && (
+                    </div>}
+                    {sourceType === "text" && activeModule && (
+                      <span className="rounded-full border border-violet-500/30 bg-violet-500/10 px-2 py-0.5 text-[9px] font-semibold text-violet-300">
+                        {language === "en" ? "Text source" : "文本来源"}
+                      </span>
+                    )}
+                    {activeModule && (pdfData || sourceType === "text") && (
                       <button
                         type="button"
                         disabled={isProjectLocked}
                         onClick={async () => {
-                          if (!activeModule || !pdfData) return;
+                          if (!activeModule || (sourceType === "pdf" && !pdfData)) return;
                           const modId = activeModule.id;
                           // 设置提取中状态
                           setExtractingModuleId(modId);
@@ -3823,7 +3836,8 @@ API地址：https://api.deepseek.com/chat/completions`}
                               pdfPagesText.length > 0 ? pdfPagesText : undefined,
                               pdfPageOffset,
                               undefined,
-                              currentProjectId
+                              currentProjectId,
+                              sourceType
                             );
                             // 更新缓存和内容
                             setExtractedModules(prev => ({ ...prev, [modId]: result.extractedOriginalText }));

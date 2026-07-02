@@ -347,6 +347,10 @@ async function initDatabase() {
     `);
     setSchemaVersion(database, 5);
   }
+  if (currentVersion < 6) {
+    safeAlter(database, `ALTER TABLE projects ADD COLUMN sourceType TEXT DEFAULT 'pdf'`, "projects.sourceType");
+    setSchemaVersion(database, 6);
+  }
   saveDatabase(database);
   return database;
 }
@@ -361,13 +365,13 @@ async function getDatabase() {
   }
   return db;
 }
-async function createProject(name, pdfFileName, pdfData, bookTitle, bookContentText, directoryItems, modules, aiMeta, rawBlueprintData) {
+async function createProject(name, pdfFileName, pdfData, bookTitle, bookContentText, directoryItems, modules, aiMeta, rawBlueprintData, sourceType = "pdf") {
   const database = await getDatabase();
   const id = `proj-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
   const now = (/* @__PURE__ */ new Date()).toISOString();
   database.run(
-    `INSERT INTO projects (id, name, pdfFileName, pdfData, bookTitle, bookContentText, directoryItems, modules, aiMeta, rawBlueprintData, createdAt, updatedAt)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO projects (id, name, pdfFileName, pdfData, bookTitle, bookContentText, directoryItems, modules, aiMeta, rawBlueprintData, sourceType, createdAt, updatedAt)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       id,
       name,
@@ -379,6 +383,7 @@ async function createProject(name, pdfFileName, pdfData, bookTitle, bookContentT
       modules || "",
       aiMeta || "",
       rawBlueprintData || "",
+      sourceType,
       now,
       now
     ]
@@ -395,6 +400,7 @@ async function createProject(name, pdfFileName, pdfData, bookTitle, bookContentT
     modules: modules || "",
     aiMeta: aiMeta || "",
     rawBlueprintData: rawBlueprintData || "",
+    sourceType,
     createdAt: now,
     updatedAt: now
   };
@@ -448,6 +454,10 @@ async function updateProject(id, updates) {
     fields.push("pdfPageOffset = ?");
     values.push(updates.pdfPageOffset);
   }
+  if (updates.sourceType !== void 0) {
+    fields.push("sourceType = ?");
+    values.push(updates.sourceType);
+  }
   if (fields.length === 0) return;
   fields.push("updatedAt = ?");
   values.push(now);
@@ -497,6 +507,10 @@ async function getProject(id) {
       const val = idx >= 0 ? matchingRow[idx] : 0;
       return typeof val === "number" ? val : 0;
     })(),
+    sourceType: (() => {
+      const idx = columns.indexOf("sourceType");
+      return idx >= 0 && matchingRow[idx] === "text" ? "text" : "pdf";
+    })(),
     createdAt: matchingRow[columns.indexOf("createdAt")],
     updatedAt: matchingRow[columns.indexOf("updatedAt")]
   };
@@ -529,6 +543,10 @@ async function getAllProjects() {
       const idx = columns.indexOf("pdfPageOffset");
       const val = idx >= 0 ? row[idx] : 0;
       return typeof val === "number" ? val : 0;
+    })(),
+    sourceType: (() => {
+      const idx = columns.indexOf("sourceType");
+      return idx >= 0 && row[idx] === "text" ? "text" : "pdf";
     })(),
     createdAt: row[columns.indexOf("createdAt")],
     updatedAt: row[columns.indexOf("updatedAt")]
@@ -1316,7 +1334,7 @@ var init_database = __esm({
     db = null;
     DB_PATH = import_path.default.join(process.cwd(), "booktogame.db");
     DB_BACKUP_DIR = import_path.default.join(process.cwd(), ".db-backups");
-    CURRENT_SCHEMA_VERSION = 4;
+    CURRENT_SCHEMA_VERSION = 6;
     CODEX_CONFIG_ID = "codex-default";
   }
 });
@@ -1683,6 +1701,66 @@ function filterAndFormatLines(lines, directoryItems) {
   return filteredLines.join("\n").trim() || "*(\u7ECF\u8FC7\u667A\u80FD\u964D\u566A\u8FC7\u6EE4\uFF0C\u672A\u5305\u542B\u975E\u8003\u70B9\u6838\u5FC3\u6587\u672C)*";
 }
 
+// shared/textSource.ts
+function formatPastedTextAsMarkdown(text) {
+  return text.split(/\r?\n/).map((line) => {
+    const trimmed = line.trim();
+    const bracketed = trimmed.match(/^【(.+?)】$/);
+    if (bracketed) return `## ${bracketed[1].trim()}`;
+    if (/^#{1,6}\s+/.test(trimmed)) return trimmed;
+    if (/^\d+(?:\.\d+)*[.、：:]\s*\S+/.test(trimmed) && trimmed.length <= 80) {
+      return `### ${trimmed}`;
+    }
+    return line;
+  }).join("\n").trim();
+}
+function coveredIndexes(coveredChapters, itemCount) {
+  const numbers = (coveredChapters || "").match(/\d+/g)?.map(Number) || [];
+  if (numbers.length === 0) return Array.from({ length: itemCount }, (_, index) => index);
+  const start = Math.max(1, numbers[0]);
+  const end = Math.min(itemCount, numbers.length > 1 ? numbers[numbers.length - 1] : start);
+  if (start > end) return Array.from({ length: itemCount }, (_, index) => index);
+  return Array.from({ length: end - start + 1 }, (_, index) => start - 1 + index);
+}
+function extractTextModuleContent(args) {
+  const { fullText, module: module2 } = args;
+  const directoryItems = args.directoryItems.filter(
+    (item) => typeof item.sourceStart === "number" && typeof item.sourceEnd === "number"
+  );
+  if (!fullText.trim()) {
+    return { mappedRange: "\u6587\u672C\u5185\u5BB9\u4E3A\u7A7A", content: "### \u26A0\uFE0F \u6682\u65E0\u53EF\u63D0\u53D6\u6587\u672C" };
+  }
+  if (directoryItems.length === 0) {
+    return {
+      mappedRange: "\u5B8C\u6574\u6587\u672C",
+      content: `# ${module2.title}
+
+${formatPastedTextAsMarkdown(fullText)}`
+    };
+  }
+  const indexes = coveredIndexes(module2.coveredChapters, directoryItems.length);
+  const selected = indexes.map((index) => directoryItems[index]).filter(Boolean);
+  if (selected.length === 0) {
+    return {
+      mappedRange: "\u5B8C\u6574\u6587\u672C",
+      content: `# ${module2.title}
+
+${formatPastedTextAsMarkdown(fullText)}`
+    };
+  }
+  const start = selected[0].sourceStart;
+  const end = selected[selected.length - 1].sourceEnd;
+  const label = indexes.length === 1 ? `\u6587\u672C\u6BB5\u843D ${indexes[0] + 1}` : `\u6587\u672C\u6BB5\u843D ${indexes[0] + 1}-${indexes[indexes.length - 1] + 1}`;
+  return {
+    mappedRange: label,
+    content: `# ${module2.title}
+
+> \u6765\u6E90\uFF1A\u7C98\u8D34\u6587\u672C \xB7 ${label}
+
+${formatPastedTextAsMarkdown(fullText.slice(start, end))}`
+  };
+}
+
 // orchestrator.ts
 var sseClients = /* @__PURE__ */ new Map();
 function registerSseClient(jobId, res) {
@@ -1920,6 +1998,39 @@ async function runSliceExtract(jobId, projectId, bookTitle, slice, directoryItem
         await saveExtractedContent(projectId, slice.id, extractedContent);
       });
     }
+  } else if (proj?.sourceType === "text" && proj.bookContentText?.trim()) {
+    const allExtracts = existingExtracts ?? await (await Promise.resolve().then(() => (init_database(), database_exports))).getExtractedContents(projectId);
+    const matchedExtract = allExtracts.find((e) => e.moduleId === slice.id);
+    if (matchedExtract?.content) {
+      extractedContent = matchedExtract.content;
+      const existingTasks = await getTasksForSlice(jobId, slice.id);
+      let skipTask = existingTasks.find((t) => t.stage === "extract") || null;
+      if (!skipTask) {
+        skipTask = await createAutomationTask({
+          jobId,
+          projectId,
+          moduleId: slice.id,
+          sliceId: slice.sliceId || null,
+          sliceTitle: slice.title,
+          stage: "extract"
+        });
+      }
+      await updateAutomationTask(skipTask.id, { status: "skipped", finishedAt: (/* @__PURE__ */ new Date()).toISOString() });
+      emit(jobId, { event: "task_complete", data: { taskId: skipTask.id, moduleId: slice.id, sliceId: slice.sliceId, stage: "extract", status: "skipped" } });
+    } else {
+      const existingTasks = await getTasksForSlice(jobId, slice.id);
+      const extractTask = existingTasks.find((t) => t.stage === "extract") || null;
+      await runTaskWithRetry(jobId, projectId, slice, "extract", extractTask, async () => {
+        const result = extractTextModuleContent({
+          fullText: proj.bookContentText,
+          module: slice,
+          directoryItems
+        });
+        extractedContent = result.content.trim();
+        if (!extractedContent) throw new Error("\u7C98\u8D34\u6587\u672C\u63D0\u53D6\u5185\u5BB9\u4E3A\u7A7A");
+        await saveExtractedContent(projectId, slice.id, extractedContent);
+      });
+    }
   } else {
     const skipTask = await createAutomationTask({
       jobId,
@@ -2102,6 +2213,7 @@ async function ensureModulesGenerated(projectId, jobId) {
   const result = await internalPost("/api/parse-book", {
     title: project.bookTitle || project.name || "\u672A\u547D\u540D\u6559\u6750",
     fullText: project.bookContentText || "",
+    sourceType: project.sourceType || "pdf",
     directoryStructure: directoryItems,
     systemPrompt: smartSplitPrompt.systemPrompt,
     userPromptTemplate: smartSplitPrompt.userPromptTemplate
@@ -2777,12 +2889,12 @@ app.get("/api/projects/:id", async (req, res) => {
 });
 app.post("/api/projects", async (req, res) => {
   try {
-    const { name, pdfFileName, pdfData, bookTitle, bookContentText, directoryItems, modules } = req.body;
+    const { name, pdfFileName, pdfData, bookTitle, bookContentText, directoryItems, modules, aiMeta, rawBlueprintData, sourceType } = req.body;
     console.log("\u{1F4E5} POST /api/projects called with:", { name, pdfFileName: pdfFileName ? "yes" : "no", pdfData: pdfData ? "yes" : "no" });
     if (!name) {
       return res.status(400).json({ error: "Project name is required" });
     }
-    const project = await createProject(name, pdfFileName, pdfData, bookTitle, bookContentText, directoryItems, modules);
+    const project = await createProject(name, pdfFileName, pdfData, bookTitle, bookContentText, directoryItems, modules, aiMeta, rawBlueprintData, sourceType === "text" ? "text" : "pdf");
     console.log("\u2705 Project created in DB:", project.id);
     res.json(project);
   } catch (error) {
@@ -2792,8 +2904,8 @@ app.post("/api/projects", async (req, res) => {
 });
 app.put("/api/projects/:id", projectWriteLock, async (req, res) => {
   try {
-    const { name, bookTitle, bookContentText, directoryItems, modules, pdfFileName, pdfData, aiMeta, rawBlueprintData, pdfPageOffset, executionMode } = req.body;
-    await updateProject(req.params.id, { name, bookTitle, bookContentText, directoryItems, modules, pdfFileName, pdfData, aiMeta, rawBlueprintData, pdfPageOffset, executionMode });
+    const { name, bookTitle, bookContentText, directoryItems, modules, pdfFileName, pdfData, aiMeta, rawBlueprintData, pdfPageOffset, executionMode, sourceType } = req.body;
+    await updateProject(req.params.id, { name, bookTitle, bookContentText, directoryItems, modules, pdfFileName, pdfData, aiMeta, rawBlueprintData, pdfPageOffset, executionMode, sourceType });
     res.json({ success: true });
   } catch (error) {
     console.error("Failed to update project:", error);
@@ -2954,7 +3066,7 @@ app.post("/api/parse-book", async (req, res) => {
   const sliceProvider = req.body?.provider || "deepseek";
   const sliceModel = req.body?.model || "deepseek-v4-flash";
   try {
-    const { title, fullText, directoryStructure, systemPrompt, userPromptTemplate } = req.body;
+    const { title, fullText, directoryStructure, systemPrompt, userPromptTemplate, sourceType } = req.body;
     console.log("\n\u{1F4DA} ========== PARSE BOOK API CALL ==========");
     console.log("\u{1F4D5} Book Title (dynamic from frontend):", title);
     console.log("\u{1F4C2} Directory Structure length:", directoryStructure?.length || 0);
@@ -2981,6 +3093,12 @@ app.post("/api/parse-book", async (req, res) => {
         directoryText += `${indent}${item.title}${pageStr}
 `;
       });
+      if (sourceType === "text" && fullText?.trim()) {
+        directoryText += `
+\u3010\u7528\u6237\u7C98\u8D34\u7684\u6559\u6750\u539F\u6587\u3011
+${String(fullText).slice(0, 3e4)}
+`;
+      }
     } else {
       return res.status(400).json({ error: "\u672A\u63D0\u4F9B\u6709\u6548\u7684\u76EE\u5F55\u6570\u636E\uFF0C\u65E0\u6CD5\u8FDB\u884C\u5207\u7247\u3002\u8BF7\u5148\u4E0A\u4F20\u6216\u9009\u62E9\u8BFE\u672C\u3002" });
     }
@@ -3078,7 +3196,8 @@ ${directoryText}
       finalPromptMessage = applyPromptTemplate(userPromptTemplate, {
         title,
         bookTitle: title,
-        directoryText
+        directoryText,
+        fullText: fullText || ""
       });
     } else {
       finalPromptMessage = promptMessage;
