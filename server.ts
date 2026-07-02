@@ -6,6 +6,7 @@ import { createServer as createViteServer } from "vite";
 import { extractCompleteJsonContent, streamChatCompletion } from "./ai-stream.js";
 import { applyPromptTemplate } from "./prompt-template.js";
 import { appendGenerationContext } from "./generation-context.js";
+import { isAiEntryCallSite } from "./ai-entry-model-settings.js";
 import {
   createProject,
   updateProject,
@@ -54,6 +55,10 @@ import {
   getAudienceProfiles,
   saveGlobalGenerationSettings,
   deleteAudienceProfile,
+  getAiEntryModelSettings,
+  getAiEntryModelSetting,
+  saveAiEntryModelSetting,
+  bootstrapAiEntryModelSettings,
 } from "./database.js";
 import { projectWriteLock } from "./middleware/projectLock.js";
 import {
@@ -74,12 +79,15 @@ dotenv.config();
 
 const app = express();
 
-async function withGlobalGenerationContext(baseSystemPrompt: string): Promise<string> {
+async function withGlobalGenerationContext(
+  baseSystemPrompt: string,
+  options: { includeAudience?: boolean } = {},
+): Promise<string> {
   const settings = await getGlobalGenerationSettings();
   return appendGenerationContext(baseSystemPrompt, {
     outputLanguage: settings.outputLanguage,
     audienceDesc: settings.audienceDesc,
-  });
+  }, options);
 }
 const PORT = process.env.PORT ? parseInt(process.env.PORT) : 8080;
 
@@ -993,9 +1001,12 @@ app.get("/api/projects/:id/images", async (req, res) => {
  * 1) Parsing TOC & Module Blueprinting API
  */
 app.post("/api/parse-book", async (req, res) => {
-  const sliceProvider = req.body?.provider || "deepseek";
-  const sliceModel = req.body?.model || "deepseek-v4-flash";
+  let sliceProvider = "deepseek";
+  let sliceModel = "deepseek-v4-flash";
   try {
+    const selection = await getAiEntryModelSetting("slice");
+    sliceProvider = selection.provider;
+    sliceModel = selection.model;
     const { title, fullText, directoryStructure, systemPrompt, userPromptTemplate, sourceType } = req.body;
 
     // Log the dynamic data being received from frontend
@@ -1118,7 +1129,7 @@ designRationale 	 描述2-3个综合应用场景，说明完整的问题场景
     const promptMessage = `请为以下书籍进行教学切片，书籍名称："${title}"。\n\n${directoryText}\n\n请严格按照上述目录结构进行切片，只使用我提供的书名和目录信息，不要使用你训练数据中的任何其他课本内容。\n\n⚠️ 关于 coveredChapters 字段的特别提醒：\n1. 目录采用手风琴层级结构，例如 Topic 3 下面可能有 3.1、3.2、3.3...3.7，但可能没有 3.8 或 3.9。你在填写 coveredChapters 时，必须先确认目录中实际存在哪些章节编号，只能使用目录中真实存在的章节！\n2. 注意多层级编号的区别：如果 3.1 下面有子章节 3.1.1、3.1.2...3.1.5，你想覆盖这些子章节时，coveredChapters 必须写成 "3.1.1-3.1.5"，绝对不能写成 "3.1-3.5"（这表示的是 3.1、3.2、3.3、3.4、3.5 五个同级章节）！\n3. 填写前请先确认你要覆盖的章节在目录中的完整编号，然后把完整编号写进 coveredChapters。`;
 
     // Use custom prompts if provided, otherwise use hardcoded defaults
-    const finalSystemInstruction = await withGlobalGenerationContext(systemPrompt || systemInstruction);
+    const finalSystemInstruction = await withGlobalGenerationContext(systemPrompt || systemInstruction, { includeAudience: false });
     
     let finalPromptMessage: string;
     if (userPromptTemplate) {
@@ -1494,9 +1505,8 @@ function getHeuristicOrMockBlueprint(title: string, fullText: string, directoryS
  * 2) Generate Interactive Playable Script API for individual chapters
  */
 app.post("/api/generate-script", async (req, res) => {
-  const scriptProvider = req.body?.provider || "deepseek";
-  const scriptModel = req.body?.model || "deepseek-v4-flash";
   try {
+    const { provider: scriptProvider, model: scriptModel } = await getAiEntryModelSetting("script");
     let { 
       bookTitle, 
       chapterTitle, 
@@ -1638,10 +1648,9 @@ ${(extractedContent || "General academic curriculum rules relative to " + chapte
 });
 
 app.post("/api/generate-app-code", async (req, res) => {
-  const appProvider = req.body?.provider || "deepseek";
-  const appModel = req.body?.model || "deepseek-v4-flash";
   const buildMode = req.body?.mode === "codex" ? "codex" : "api";
   try {
+    const { provider: appProvider, model: appModel } = await getAiEntryModelSetting("build");
     const { bookTitle, chapterTitle, coveredChapters, scriptMarkdown, systemPrompt, userPromptTemplate } = req.body;
     if (!scriptMarkdown || typeof scriptMarkdown !== "string") {
       return res.status(400).json({ error: "Missing scriptMarkdown." });
@@ -3097,6 +3106,42 @@ async function startServer() {
   });
 
   // Model Config API routes
+  app.get("/api/ai-entry-model-settings", async (_req, res) => {
+    try {
+      res.json(await getAiEntryModelSettings());
+    } catch (error: any) {
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  app.post("/api/ai-entry-model-settings/bootstrap", async (req, res) => {
+    try {
+      const preferred = req.body?.selections && typeof req.body.selections === "object"
+        ? req.body.selections
+        : {};
+      res.json(await bootstrapAiEntryModelSettings(preferred));
+    } catch (error: any) {
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  app.put("/api/ai-entry-model-settings/:callSite", async (req, res) => {
+    try {
+      const { callSite } = req.params;
+      const provider = typeof req.body?.provider === "string" ? req.body.provider.trim() : "";
+      const model = typeof req.body?.model === "string" ? req.body.model.trim() : "";
+      if (!isAiEntryCallSite(callSite)) {
+        return res.status(400).json({ error: "callSite must be slice, script, or build" });
+      }
+      if (!provider || !model) {
+        return res.status(400).json({ error: "provider and model are required" });
+      }
+      res.json(await saveAiEntryModelSetting(callSite, { provider, model }));
+    } catch (error: any) {
+      res.status(500).json({ error: error.message });
+    }
+  });
+
   app.get("/api/model-configs", async (req, res) => {
     try {
       const configs = await getAllModelConfigs();

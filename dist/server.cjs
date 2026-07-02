@@ -32,37 +32,32 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 function normalizeAudienceDescription(description) {
   return description.trim().replace(/\s+/g, " ").toLocaleLowerCase();
 }
-function buildGenerationContextBlock(settings) {
+function buildGenerationContextBlock(settings, options = {}) {
   const audience = settings.audienceDesc.trim();
+  const includeAudience = options.includeAudience !== false;
   if (settings.outputLanguage === "en") {
     return [
       "[Global Generation Requirements]",
       "1. All learner-facing content must use English.",
-      audience ? `2. Target audience: ${audience}` : null,
-      audience ? "3. Adapt difficulty, wording, examples, roles, and interaction complexity to this target audience." : null,
-      "If any language or audience requirement in the base prompt conflicts with this block, this block takes precedence."
+      includeAudience && audience ? `2. Target audience: ${audience}` : null
     ].filter(Boolean).join("\n");
   }
   if (settings.outputLanguage === "zh-TW") {
     return [
       "\u3010\u5168\u57DF\u751F\u6210\u8981\u6C42\u3011",
       "1. \u6240\u6709\u9762\u5411\u4F7F\u7528\u8005\u7684\u5167\u5BB9\u5FC5\u9808\u4F7F\u7528\u7E41\u9AD4\u4E2D\u6587\u3002",
-      audience ? `2. \u76EE\u6A19\u5B78\u7FD2\u8005\uFF1A${audience}` : null,
-      audience ? "3. \u5167\u5BB9\u96E3\u5EA6\u3001\u8868\u9054\u65B9\u5F0F\u3001\u6848\u4F8B\u3001\u89D2\u8272\u8A2D\u5B9A\u548C\u4E92\u52D5\u8907\u96DC\u5EA6\u5FC5\u9808\u9069\u5408\u8A72\u76EE\u6A19\u5B78\u7FD2\u8005\u3002" : null,
-      "\u82E5 Prompt \u4E3B\u9AD4\u4E2D\u7684\u8A9E\u8A00\u6216\u53D7\u773E\u8981\u6C42\u8207\u672C\u5340\u584A\u885D\u7A81\uFF0C\u4EE5\u672C\u5340\u584A\u70BA\u6E96\u3002"
+      includeAudience && audience ? `2. \u76EE\u6A19\u5B78\u7FD2\u8005\uFF1A${audience}` : null
     ].filter(Boolean).join("\n");
   }
   return [
     "\u3010\u5168\u5C40\u751F\u6210\u8981\u6C42\u3011",
     "1. \u6240\u6709\u9762\u5411\u7528\u6237\u7684\u5185\u5BB9\u5FC5\u987B\u4F7F\u7528\u7B80\u4F53\u4E2D\u6587\u3002",
-    audience ? `2. \u76EE\u6807\u5B66\u4E60\u8005\uFF1A${audience}` : null,
-    audience ? "3. \u5185\u5BB9\u96BE\u5EA6\u3001\u8868\u8FBE\u65B9\u5F0F\u3001\u6848\u4F8B\u3001\u89D2\u8272\u8BBE\u5B9A\u548C\u4E92\u52A8\u590D\u6742\u5EA6\u5FC5\u987B\u9002\u5E94\u8BE5\u76EE\u6807\u5B66\u4E60\u8005\u3002" : null,
-    "\u82E5 Prompt \u4E3B\u4F53\u4E2D\u7684\u8BED\u8A00\u6216\u53D7\u4F17\u8981\u6C42\u4E0E\u672C\u533A\u5757\u51B2\u7A81\uFF0C\u4EE5\u672C\u533A\u5757\u4E3A\u51C6\u3002"
+    includeAudience && audience ? `2. \u76EE\u6807\u5B66\u4E60\u8005\uFF1A${audience}` : null
   ].filter(Boolean).join("\n");
 }
-function appendGenerationContext(basePrompt, settings) {
+function appendGenerationContext(basePrompt, settings, options = {}) {
   const base = basePrompt.trim();
-  const block = buildGenerationContextBlock(settings);
+  const block = buildGenerationContextBlock(settings, options);
   return base ? `${base}
 
 ${block}` : block;
@@ -72,9 +67,30 @@ var init_generation_context = __esm({
   }
 });
 
+// ai-entry-model-settings.ts
+function isAiEntryCallSite(value) {
+  return typeof value === "string" && AI_ENTRY_CALL_SITES.includes(value);
+}
+function normalizeAiEntryModelSelection(value) {
+  const provider = value?.provider?.trim();
+  const model = value?.model?.trim();
+  return provider && model ? { provider, model } : { ...DEFAULT_AI_ENTRY_MODEL_SELECTION };
+}
+var AI_ENTRY_CALL_SITES, DEFAULT_AI_ENTRY_MODEL_SELECTION;
+var init_ai_entry_model_settings = __esm({
+  "ai-entry-model-settings.ts"() {
+    AI_ENTRY_CALL_SITES = ["slice", "script", "build"];
+    DEFAULT_AI_ENTRY_MODEL_SELECTION = {
+      provider: "deepseek",
+      model: "deepseek-v4-flash"
+    };
+  }
+});
+
 // database.ts
 var database_exports = {};
 __export(database_exports, {
+  bootstrapAiEntryModelSettings: () => bootstrapAiEntryModelSettings,
   closeDatabase: () => closeDatabase,
   createApiKey: () => createApiKey,
   createAutomationJob: () => createAutomationJob,
@@ -91,6 +107,8 @@ __export(database_exports, {
   deletePromptTemplate: () => deletePromptTemplate,
   deletePromptVersion: () => deletePromptVersion,
   getActiveAutomationJob: () => getActiveAutomationJob,
+  getAiEntryModelSetting: () => getAiEntryModelSetting,
+  getAiEntryModelSettings: () => getAiEntryModelSettings,
   getAllApiKeys: () => getAllApiKeys,
   getAllModelConfigs: () => getAllModelConfigs,
   getAllProjects: () => getAllProjects,
@@ -116,6 +134,7 @@ __export(database_exports, {
   getPromptVersions: () => getPromptVersions,
   getTasksForSlice: () => getTasksForSlice,
   recoverStaleJobs: () => recoverStaleJobs,
+  saveAiEntryModelSetting: () => saveAiEntryModelSetting,
   saveExtractedContent: () => saveExtractedContent,
   saveGeneratedAppCode: () => saveGeneratedAppCode,
   saveGlobalGenerationSettings: () => saveGlobalGenerationSettings,
@@ -302,6 +321,14 @@ async function initDatabase() {
   `);
   database.run(`CREATE INDEX IF NOT EXISTS idx_model_configs_prompt ON model_configs(promptTemplateId)`);
   database.run(`
+    CREATE TABLE IF NOT EXISTS ai_entry_model_settings (
+      callSite TEXT PRIMARY KEY,
+      provider TEXT NOT NULL,
+      model TEXT NOT NULL,
+      updatedAt TEXT NOT NULL
+    )
+  `);
+  database.run(`
     CREATE TABLE IF NOT EXISTS audience_profiles (
       id TEXT PRIMARY KEY,
       description TEXT NOT NULL,
@@ -437,6 +464,17 @@ async function initDatabase() {
       )
     `);
     setSchemaVersion(database, 7);
+  }
+  if (currentVersion < 8) {
+    database.run(`
+      CREATE TABLE IF NOT EXISTS ai_entry_model_settings (
+        callSite TEXT PRIMARY KEY,
+        provider TEXT NOT NULL,
+        model TEXT NOT NULL,
+        updatedAt TEXT NOT NULL
+      )
+    `);
+    setSchemaVersion(database, 8);
   }
   saveDatabase(database);
   return database;
@@ -834,6 +872,66 @@ async function deleteAudienceProfile(id) {
   database.run(`DELETE FROM audience_profiles WHERE id = ?`, [id]);
   saveDatabase(database);
   return true;
+}
+async function getAiEntryModelSettings() {
+  const database = await getDatabase();
+  const result = database.exec(`SELECT callSite, provider, model, updatedAt FROM ai_entry_model_settings`);
+  const stored = /* @__PURE__ */ new Map();
+  if (result.length > 0) {
+    for (const row of result[0].values) {
+      const callSite = row[0];
+      if (AI_ENTRY_CALL_SITES.includes(callSite)) {
+        stored.set(callSite, {
+          callSite,
+          provider: row[1],
+          model: row[2],
+          updatedAt: row[3]
+        });
+      }
+    }
+  }
+  return Object.fromEntries(AI_ENTRY_CALL_SITES.map((callSite) => [
+    callSite,
+    stored.get(callSite) || {
+      callSite,
+      ...DEFAULT_AI_ENTRY_MODEL_SELECTION,
+      updatedAt: ""
+    }
+  ]));
+}
+async function getAiEntryModelSetting(callSite) {
+  const settings = await getAiEntryModelSettings();
+  return settings[callSite];
+}
+async function saveAiEntryModelSetting(callSite, selection) {
+  const database = await getDatabase();
+  const normalized = normalizeAiEntryModelSelection(selection);
+  const updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+  database.run(
+    `INSERT INTO ai_entry_model_settings (callSite, provider, model, updatedAt) VALUES (?, ?, ?, ?)
+     ON CONFLICT(callSite) DO UPDATE SET provider = excluded.provider, model = excluded.model, updatedAt = excluded.updatedAt`,
+    [callSite, normalized.provider, normalized.model, updatedAt]
+  );
+  saveDatabase(database);
+  return { callSite, ...normalized, updatedAt };
+}
+async function bootstrapAiEntryModelSettings(preferred = {}) {
+  const database = await getDatabase();
+  const existing = database.exec(`SELECT callSite FROM ai_entry_model_settings`);
+  const existingSites = new Set(
+    existing.length > 0 ? existing[0].values.map((row) => row[0]) : []
+  );
+  const now = (/* @__PURE__ */ new Date()).toISOString();
+  for (const callSite of AI_ENTRY_CALL_SITES) {
+    if (existingSites.has(callSite)) continue;
+    const selection = normalizeAiEntryModelSelection(preferred[callSite]);
+    database.run(
+      `INSERT INTO ai_entry_model_settings (callSite, provider, model, updatedAt) VALUES (?, ?, ?, ?)`,
+      [callSite, selection.provider, selection.model, now]
+    );
+  }
+  saveDatabase(database);
+  return getAiEntryModelSettings();
 }
 async function getAllPromptTemplates(aiEntry) {
   const database = await getDatabase();
@@ -1494,10 +1592,11 @@ var init_database = __esm({
     import_fs = __toESM(require("fs"), 1);
     import_path = __toESM(require("path"), 1);
     init_generation_context();
+    init_ai_entry_model_settings();
     db = null;
     DB_PATH = import_path.default.join(process.cwd(), "booktogame.db");
     DB_BACKUP_DIR = import_path.default.join(process.cwd(), ".db-backups");
-    CURRENT_SCHEMA_VERSION = 7;
+    CURRENT_SCHEMA_VERSION = 8;
     CODEX_CONFIG_ID = "codex-default";
   }
 });
@@ -1613,6 +1712,7 @@ function applyPromptTemplate(template, variables) {
 
 // server.ts
 init_generation_context();
+init_ai_entry_model_settings();
 init_database();
 
 // middleware/projectLock.ts
@@ -2612,12 +2712,12 @@ async function getJobSnapshot(jobId) {
 var SERVER_VERSION = "v1.2.1-stage-serial";
 import_dotenv.default.config();
 var app = (0, import_express.default)();
-async function withGlobalGenerationContext(baseSystemPrompt) {
+async function withGlobalGenerationContext(baseSystemPrompt, options = {}) {
   const settings = await getGlobalGenerationSettings();
   return appendGenerationContext(baseSystemPrompt, {
     outputLanguage: settings.outputLanguage,
     audienceDesc: settings.audienceDesc
-  });
+  }, options);
 }
 var PORT = process.env.PORT ? parseInt(process.env.PORT) : 8080;
 app.use(import_express.default.json({ limit: "50mb" }));
@@ -3234,9 +3334,12 @@ app.get("/api/projects/:id/images", async (req, res) => {
   }
 });
 app.post("/api/parse-book", async (req, res) => {
-  const sliceProvider = req.body?.provider || "deepseek";
-  const sliceModel = req.body?.model || "deepseek-v4-flash";
+  let sliceProvider = "deepseek";
+  let sliceModel = "deepseek-v4-flash";
   try {
+    const selection = await getAiEntryModelSetting("slice");
+    sliceProvider = selection.provider;
+    sliceModel = selection.model;
     const { title, fullText, directoryStructure, systemPrompt, userPromptTemplate, sourceType } = req.body;
     console.log("\n\u{1F4DA} ========== PARSE BOOK API CALL ==========");
     console.log("\u{1F4D5} Book Title (dynamic from frontend):", title);
@@ -3361,7 +3464,7 @@ ${directoryText}
 1. \u76EE\u5F55\u91C7\u7528\u624B\u98CE\u7434\u5C42\u7EA7\u7ED3\u6784\uFF0C\u4F8B\u5982 Topic 3 \u4E0B\u9762\u53EF\u80FD\u6709 3.1\u30013.2\u30013.3...3.7\uFF0C\u4F46\u53EF\u80FD\u6CA1\u6709 3.8 \u6216 3.9\u3002\u4F60\u5728\u586B\u5199 coveredChapters \u65F6\uFF0C\u5FC5\u987B\u5148\u786E\u8BA4\u76EE\u5F55\u4E2D\u5B9E\u9645\u5B58\u5728\u54EA\u4E9B\u7AE0\u8282\u7F16\u53F7\uFF0C\u53EA\u80FD\u4F7F\u7528\u76EE\u5F55\u4E2D\u771F\u5B9E\u5B58\u5728\u7684\u7AE0\u8282\uFF01
 2. \u6CE8\u610F\u591A\u5C42\u7EA7\u7F16\u53F7\u7684\u533A\u522B\uFF1A\u5982\u679C 3.1 \u4E0B\u9762\u6709\u5B50\u7AE0\u8282 3.1.1\u30013.1.2...3.1.5\uFF0C\u4F60\u60F3\u8986\u76D6\u8FD9\u4E9B\u5B50\u7AE0\u8282\u65F6\uFF0CcoveredChapters \u5FC5\u987B\u5199\u6210 "3.1.1-3.1.5"\uFF0C\u7EDD\u5BF9\u4E0D\u80FD\u5199\u6210 "3.1-3.5"\uFF08\u8FD9\u8868\u793A\u7684\u662F 3.1\u30013.2\u30013.3\u30013.4\u30013.5 \u4E94\u4E2A\u540C\u7EA7\u7AE0\u8282\uFF09\uFF01
 3. \u586B\u5199\u524D\u8BF7\u5148\u786E\u8BA4\u4F60\u8981\u8986\u76D6\u7684\u7AE0\u8282\u5728\u76EE\u5F55\u4E2D\u7684\u5B8C\u6574\u7F16\u53F7\uFF0C\u7136\u540E\u628A\u5B8C\u6574\u7F16\u53F7\u5199\u8FDB coveredChapters\u3002`;
-    const finalSystemInstruction = await withGlobalGenerationContext(systemPrompt || systemInstruction);
+    const finalSystemInstruction = await withGlobalGenerationContext(systemPrompt || systemInstruction, { includeAudience: false });
     let finalPromptMessage;
     if (userPromptTemplate) {
       finalPromptMessage = applyPromptTemplate(userPromptTemplate, {
@@ -3668,9 +3771,8 @@ function getHeuristicOrMockBlueprint(title, fullText, directoryStructure = []) {
   };
 }
 app.post("/api/generate-script", async (req, res) => {
-  const scriptProvider = req.body?.provider || "deepseek";
-  const scriptModel = req.body?.model || "deepseek-v4-flash";
   try {
+    const { provider: scriptProvider, model: scriptModel } = await getAiEntryModelSetting("script");
     let {
       bookTitle,
       chapterTitle,
@@ -3800,10 +3902,9 @@ ${(extractedContent || "General academic curriculum rules relative to " + chapte
   }
 });
 app.post("/api/generate-app-code", async (req, res) => {
-  const appProvider = req.body?.provider || "deepseek";
-  const appModel = req.body?.model || "deepseek-v4-flash";
   const buildMode = req.body?.mode === "codex" ? "codex" : "api";
   try {
+    const { provider: appProvider, model: appModel } = await getAiEntryModelSetting("build");
     const { bookTitle, chapterTitle, coveredChapters, scriptMarkdown, systemPrompt, userPromptTemplate } = req.body;
     if (!scriptMarkdown || typeof scriptMarkdown !== "string") {
       return res.status(400).json({ error: "Missing scriptMarkdown." });
@@ -4876,6 +4977,37 @@ async function startServer() {
       res.json({ headHash, dirty, branch });
     } catch (error) {
       res.json({ headHash: "", dirty: false, branch: "", error: error.message });
+    }
+  });
+  app.get("/api/ai-entry-model-settings", async (_req, res) => {
+    try {
+      res.json(await getAiEntryModelSettings());
+    } catch (error) {
+      res.status(500).json({ error: error.message });
+    }
+  });
+  app.post("/api/ai-entry-model-settings/bootstrap", async (req, res) => {
+    try {
+      const preferred = req.body?.selections && typeof req.body.selections === "object" ? req.body.selections : {};
+      res.json(await bootstrapAiEntryModelSettings(preferred));
+    } catch (error) {
+      res.status(500).json({ error: error.message });
+    }
+  });
+  app.put("/api/ai-entry-model-settings/:callSite", async (req, res) => {
+    try {
+      const { callSite } = req.params;
+      const provider = typeof req.body?.provider === "string" ? req.body.provider.trim() : "";
+      const model = typeof req.body?.model === "string" ? req.body.model.trim() : "";
+      if (!isAiEntryCallSite(callSite)) {
+        return res.status(400).json({ error: "callSite must be slice, script, or build" });
+      }
+      if (!provider || !model) {
+        return res.status(400).json({ error: "provider and model are required" });
+      }
+      res.json(await saveAiEntryModelSetting(callSite, { provider, model }));
+    } catch (error) {
+      res.status(500).json({ error: error.message });
     }
   });
   app.get("/api/model-configs", async (req, res) => {

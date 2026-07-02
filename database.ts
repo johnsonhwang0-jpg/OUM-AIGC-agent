@@ -2,13 +2,20 @@ import initSqlJs, { Database } from "sql.js";
 import fs from "fs";
 import path from "path";
 import { normalizeAudienceDescription } from "./generation-context.js";
+import {
+  AI_ENTRY_CALL_SITES,
+  DEFAULT_AI_ENTRY_MODEL_SELECTION,
+  normalizeAiEntryModelSelection,
+  type AiEntryCallSite,
+  type AiEntryModelSelection,
+} from "./ai-entry-model-settings.js";
 
 let db: Database | null = null;
 const DB_PATH = path.join(process.cwd(), "booktogame.db");
 const DB_BACKUP_DIR = path.join(process.cwd(), ".db-backups");
 
 // 数据库 schema 版本号，每次修改 schema 时递增
-const CURRENT_SCHEMA_VERSION = 7;
+const CURRENT_SCHEMA_VERSION = 8;
 
 /**
  * 在修改数据库 schema 前创建备份
@@ -152,6 +159,11 @@ export interface ModelConfig {
   promptTemplateId: string | null;
   isActive: boolean;
   createdAt: string;
+  updatedAt: string;
+}
+
+export interface AiEntryModelSetting extends AiEntryModelSelection {
+  callSite: AiEntryCallSite;
   updatedAt: string;
 }
 
@@ -384,6 +396,15 @@ async function initDatabase(): Promise<Database> {
   database.run(`CREATE INDEX IF NOT EXISTS idx_model_configs_prompt ON model_configs(promptTemplateId)`);
 
   database.run(`
+    CREATE TABLE IF NOT EXISTS ai_entry_model_settings (
+      callSite TEXT PRIMARY KEY,
+      provider TEXT NOT NULL,
+      model TEXT NOT NULL,
+      updatedAt TEXT NOT NULL
+    )
+  `);
+
+  database.run(`
     CREATE TABLE IF NOT EXISTS audience_profiles (
       id TEXT PRIMARY KEY,
       description TEXT NOT NULL,
@@ -555,6 +576,19 @@ async function initDatabase(): Promise<Database> {
       )
     `);
     setSchemaVersion(database, 7);
+  }
+
+  // v7 → v8: 三个 AI 调用入口的全局模型选择，跨浏览器共享
+  if (currentVersion < 8) {
+    database.run(`
+      CREATE TABLE IF NOT EXISTS ai_entry_model_settings (
+        callSite TEXT PRIMARY KEY,
+        provider TEXT NOT NULL,
+        model TEXT NOT NULL,
+        updatedAt TEXT NOT NULL
+      )
+    `);
+    setSchemaVersion(database, 8);
   }
 
   saveDatabase(database);
@@ -1035,6 +1069,77 @@ export async function deleteAudienceProfile(id: string): Promise<boolean> {
   database.run(`DELETE FROM audience_profiles WHERE id = ?`, [id]);
   saveDatabase(database);
   return true;
+}
+
+export async function getAiEntryModelSettings(): Promise<Record<AiEntryCallSite, AiEntryModelSetting>> {
+  const database = await getDatabase();
+  const result = database.exec(`SELECT callSite, provider, model, updatedAt FROM ai_entry_model_settings`);
+  const stored = new Map<string, AiEntryModelSetting>();
+  if (result.length > 0) {
+    for (const row of result[0].values) {
+      const callSite = row[0] as AiEntryCallSite;
+      if (AI_ENTRY_CALL_SITES.includes(callSite)) {
+        stored.set(callSite, {
+          callSite,
+          provider: row[1] as string,
+          model: row[2] as string,
+          updatedAt: row[3] as string,
+        });
+      }
+    }
+  }
+
+  return Object.fromEntries(AI_ENTRY_CALL_SITES.map(callSite => [
+    callSite,
+    stored.get(callSite) || {
+      callSite,
+      ...DEFAULT_AI_ENTRY_MODEL_SELECTION,
+      updatedAt: "",
+    },
+  ])) as Record<AiEntryCallSite, AiEntryModelSetting>;
+}
+
+export async function getAiEntryModelSetting(callSite: AiEntryCallSite): Promise<AiEntryModelSetting> {
+  const settings = await getAiEntryModelSettings();
+  return settings[callSite];
+}
+
+export async function saveAiEntryModelSetting(
+  callSite: AiEntryCallSite,
+  selection: AiEntryModelSelection,
+): Promise<AiEntryModelSetting> {
+  const database = await getDatabase();
+  const normalized = normalizeAiEntryModelSelection(selection);
+  const updatedAt = new Date().toISOString();
+  database.run(
+    `INSERT INTO ai_entry_model_settings (callSite, provider, model, updatedAt) VALUES (?, ?, ?, ?)
+     ON CONFLICT(callSite) DO UPDATE SET provider = excluded.provider, model = excluded.model, updatedAt = excluded.updatedAt`,
+    [callSite, normalized.provider, normalized.model, updatedAt],
+  );
+  saveDatabase(database);
+  return { callSite, ...normalized, updatedAt };
+}
+
+export async function bootstrapAiEntryModelSettings(
+  preferred: Partial<Record<AiEntryCallSite, AiEntryModelSelection>> = {},
+): Promise<Record<AiEntryCallSite, AiEntryModelSetting>> {
+  const database = await getDatabase();
+  const existing = database.exec(`SELECT callSite FROM ai_entry_model_settings`);
+  const existingSites = new Set(
+    existing.length > 0 ? existing[0].values.map(row => row[0] as string) : [],
+  );
+  const now = new Date().toISOString();
+
+  for (const callSite of AI_ENTRY_CALL_SITES) {
+    if (existingSites.has(callSite)) continue;
+    const selection = normalizeAiEntryModelSelection(preferred[callSite]);
+    database.run(
+      `INSERT INTO ai_entry_model_settings (callSite, provider, model, updatedAt) VALUES (?, ?, ?, ?)`,
+      [callSite, selection.provider, selection.model, now],
+    );
+  }
+  saveDatabase(database);
+  return getAiEntryModelSettings();
 }
 
 export async function getAllPromptTemplates(aiEntry?: string): Promise<PromptTemplate[]> {

@@ -2,6 +2,7 @@ import React, { useState, useEffect } from "react";
 import { X, Settings, Info, RefreshCw, CheckCircle2, XCircle, Edit3, Save, FileText, Bot, Copy } from "lucide-react";
 import { useLanguage } from "../i18n/LanguageContext";
 import { ModelSelectorInline, type ModelSelection } from "./ModelSelector";
+import { resolveDisplayedPrompt } from "../utils/debugPrompt";
 
 interface ApiDebugDrawerProps {
   show: boolean;
@@ -21,6 +22,8 @@ interface ApiDebugDrawerProps {
   defaultUserPrompt: string;
   apiDebugInfo?: {
     status: "idle" | "calling" | "success" | "error";
+    systemPrompt?: string;
+    userPrompt?: string;
     rawResponse: string;
     timestamp: string;
   };
@@ -80,6 +83,15 @@ const ApiDebugDrawer: React.FC<ApiDebugDrawerProps> = ({
 
   const effectiveSystemPrompt = savedPrompt?.systemPrompt || defaultSystemPrompt;
   const effectiveUserPrompt = savedPrompt?.userPrompt || defaultUserPrompt;
+  const hasActualPrompt = !isCodex && apiDebugInfo?.status === "success";
+  const displayedSystemPrompt = resolveDisplayedPrompt(
+    effectiveSystemPrompt,
+    hasActualPrompt ? apiDebugInfo?.systemPrompt : undefined,
+  );
+  const displayedUserPrompt = resolveDisplayedPrompt(
+    effectiveUserPrompt,
+    hasActualPrompt ? apiDebugInfo?.userPrompt : undefined,
+  );
 
   const handleEdit = () => {
     setEditSystemPrompt(effectiveSystemPrompt);
@@ -249,7 +261,11 @@ const ApiDebugDrawer: React.FC<ApiDebugDrawerProps> = ({
 
           {/* System Prompt */}
           <div className="space-y-2">
-            <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">{language === "en" ? "System Prompt" : "系统指令"}</label>
+            <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">
+              {hasActualPrompt
+                ? (language === "en" ? "Actual System Prompt · Last Call" : "实际调用的 System Prompt · 上次调用")
+                : (language === "en" ? "System Prompt Template" : "System Prompt 模板")}
+            </label>
             {editing ? (
               <textarea
                 value={editSystemPrompt}
@@ -259,14 +275,18 @@ const ApiDebugDrawer: React.FC<ApiDebugDrawerProps> = ({
               />
             ) : (
               <div className="bg-[#050508] border border-white/10 rounded-lg p-3 max-h-48 overflow-y-auto">
-                <pre className="text-[10px] text-slate-300 whitespace-pre-wrap leading-relaxed font-mono">{effectiveSystemPrompt}</pre>
+                <pre className="text-[10px] text-slate-300 whitespace-pre-wrap leading-relaxed font-mono">{displayedSystemPrompt}</pre>
               </div>
             )}
           </div>
 
           {/* User Prompt */}
           <div className="space-y-2">
-            <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">{language === "en" ? "User Prompt" : "用户指令"}</label>
+            <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">
+              {hasActualPrompt
+                ? (language === "en" ? "Actual User Prompt · Last Call" : "实际调用的 User Prompt · 上次调用")
+                : (language === "en" ? "User Prompt Template" : "User Prompt 模板")}
+            </label>
             {editing ? (
               <textarea
                 value={editUserPrompt}
@@ -276,7 +296,7 @@ const ApiDebugDrawer: React.FC<ApiDebugDrawerProps> = ({
               />
             ) : (
               <div className="bg-[#050508] border border-white/10 rounded-lg p-3 max-h-48 overflow-y-auto">
-                <pre className="text-[10px] text-cyan-300 whitespace-pre-wrap leading-relaxed font-mono">{effectiveUserPrompt}</pre>
+                <pre className="text-[10px] text-cyan-300 whitespace-pre-wrap leading-relaxed font-mono">{displayedUserPrompt}</pre>
               </div>
             )}
           </div>

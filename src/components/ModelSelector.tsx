@@ -27,6 +27,7 @@ interface ModelSelectorProps {
 }
 
 const STORAGE_PREFIX = "booktogame:model:";
+export const MODEL_SELECTION_UPDATED_EVENT = "booktogame:model-selection-updated";
 
 /** 从 localStorage 读取上次选择 */
 export function loadStoredSelection(callSite: string): ModelSelection | null {
@@ -44,12 +45,50 @@ export function loadStoredSelection(callSite: string): ModelSelection | null {
 }
 
 /** 保存选择到 localStorage */
-function saveSelection(callSite: string, selection: ModelSelection) {
+function cacheSelection(callSite: string, selection: ModelSelection) {
   try {
     localStorage.setItem(STORAGE_PREFIX + callSite, JSON.stringify(selection));
   } catch {
     // ignore
   }
+}
+
+export async function persistModelSelection(callSite: "slice" | "script" | "build", selection: ModelSelection) {
+  cacheSelection(callSite, selection);
+  const response = await fetch(`/api/ai-entry-model-settings/${callSite}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(selection),
+  });
+  if (!response.ok) throw new Error(`Failed to save ${callSite} model selection`);
+  const saved = await response.json() as ModelSelection;
+  cacheSelection(callSite, saved);
+  window.dispatchEvent(new CustomEvent(MODEL_SELECTION_UPDATED_EVENT, {
+    detail: { callSite, selection: saved },
+  }));
+  return saved;
+}
+
+export async function bootstrapModelSelections(): Promise<Record<"slice" | "script" | "build", ModelSelection>> {
+  const selections = {
+    slice: loadStoredSelection("slice"),
+    script: loadStoredSelection("script"),
+    build: loadStoredSelection("build"),
+  };
+  const response = await fetch("/api/ai-entry-model-settings/bootstrap", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ selections }),
+  });
+  if (!response.ok) throw new Error("Failed to load AI entry model settings");
+  const settings = await response.json();
+  const result = {
+    slice: { provider: settings.slice.provider, model: settings.slice.model },
+    script: { provider: settings.script.provider, model: settings.script.model },
+    build: { provider: settings.build.provider, model: settings.build.model },
+  };
+  Object.entries(result).forEach(([callSite, selection]) => cacheSelection(callSite, selection));
+  return result;
 }
 
 export function ModelSelector({ callSite, value, onChange, compact = false }: ModelSelectorProps) {
@@ -147,7 +186,9 @@ export function ModelSelector({ callSite, value, onChange, compact = false }: Mo
     const cached = modelsCacheRef.current[provider];
     const newSelection: ModelSelection = { provider, model: cached?.[0] || "" };
     onChange(newSelection);
-    saveSelection(callSite, newSelection);
+    if (newSelection.model) {
+      void persistModelSelection(callSite, newSelection).catch(error => console.error(error));
+    }
     // 触发模型加载
     loadModels(provider);
   };
@@ -155,7 +196,7 @@ export function ModelSelector({ callSite, value, onChange, compact = false }: Mo
   const handleSelectModel = (model: string) => {
     const newSelection: ModelSelection = { ...value, model };
     onChange(newSelection);
-    saveSelection(callSite, newSelection);
+    void persistModelSelection(callSite, newSelection).catch(error => console.error(error));
     setOpen(false);
   };
 
@@ -439,14 +480,16 @@ export function ModelSelectorInline({ callSite, value, onChange }: ModelSelector
     const cached = modelsCacheRef.current[provider];
     const newSelection: ModelSelection = { provider, model: cached?.[0] || "" };
     onChange(newSelection);
-    saveSelection(callSite, newSelection);
+    if (newSelection.model) {
+      void persistModelSelection(callSite, newSelection).catch(error => console.error(error));
+    }
     loadModels(provider);
   };
 
   const handleSelectModel = (model: string) => {
     const newSelection: ModelSelection = { ...value, model };
     onChange(newSelection);
-    saveSelection(callSite, newSelection);
+    void persistModelSelection(callSite, newSelection).catch(error => console.error(error));
   };
 
   const handleRefreshModels = () => {

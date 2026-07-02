@@ -44,9 +44,11 @@ Johnson 想借助 AI Coding 成为能够独立全栈开发并上架产品的自�
 
 ## 版本号与版本历史管理
 
+- 普通开发、修复和 UI 调整默认只修改工作区，不自动提交 Git，也不自动递增版本号。
+- 仅当 Johnson 明确要求“提交版本”“更新版本”或同等含义时，才执行版本升级、提交和同步流程。
 - `package.json` 的 `version` 与 `src/version.ts` 的 `APP_VERSION` 必须同步递增。
 - `src/version.ts` 的 `VERSION_HISTORY` 数组头部新增条目，记录该版本变更内容。
+- 版本历史的 note/changes 必须回填该版本主 commit 的真实标题（例如 `feat: ...` / `fix: ...`），通过 `git log --format="%s" <hash>` 获取，不手写另一份摘要。
 - **`updatedAt` 字段必须使用 GitHub 同步时对应 commit 的实际时间**，通过 `git log --format="%ci" <hash>` 获取，不得手写或虚构。
-- 流程：先提交代码 → 拿到 commit hash → 用 `git log --format="%ci" <hash>` 查真实时间 → 回填 `gitCommit` 和 `updatedAt` → 再提交一次回填 commit → push。
+- 流程：收到明确版本指令 → 递增版本并提交主代码 → 拿到 commit hash → 用 `git log --format="%s%n%ci" <hash>` 查真实标题和时间 → 回填 note/changes、`gitCommit` 和 `updatedAt` → 再提交一次回填 commit → push。
 - `gitCommit` 字段填该版本主 commit 的 7 位 short hash。
-

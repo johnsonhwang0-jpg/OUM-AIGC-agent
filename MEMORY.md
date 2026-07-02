@@ -19,12 +19,17 @@
 ## 工作约定
 
 - 先读取 `AGENTS.md` 和本文件，再执行项目任务。
+- 普通开发不自动提交 Git 或升级版本；仅在 Johnson 明确要求版本提交时执行。版本历史 note/changes 从主 commit 的真实标题回填，时间与 hash 同样以 Git 记录为准。
 - UI 预览要通过浏览器检查页面身份、首屏内容、控制台和至少一个主要交互。
 - 不记录 `.env` 中的凭据值，只记录凭据文件位置。
 - `uploads/` 和 `booktogame.db` 可能包含用户生成的数据，不随意清理或覆盖。
 
 ## 已知事项
 
+- 2026-07-02：Slice、Script、Build 三个 AI API 节点的 provider/model 改由 `ai_entry_model_settings` 数据库表全局保存，服务端是唯一真实来源。首次升级通过 `/api/ai-entry-model-settings/bootstrap` 把当前浏览器旧 localStorage 选择写入缺失行，之后所有浏览器读取同一份配置；三类 AI 接口在调用前也从数据库解析模型，避免前端显示值与实际调用值不一致。
+- 2026-07-02：API Debug Drawer 的 Prompt 展示必须以 AI 接口 `_meta.systemInstruction` / `_meta.userPrompt` 返回的本次实际调用值为准，不能用数据库 Prompt 模板冒充实际值。尚未调用时才回退显示模板；编辑模式始终只编辑模板，避免把运行时全局语言/Audience 拼接结果保存回模板。
+- 2026-07-02：Script 步骤采用与 Slice/Extract 一致的底部阶段导航：左侧返回 Extract，右侧进入 Build App，中间显示脚本完成数。首次生成与失败重试只出现在内容状态区；顶部只保留“生成设置”，脚本完成后额外提供次级“重新生成”。移除无实际跳转作用的“确认脚本”和侧栏中的跨阶段返回按钮，避免同一动作出现多个入口。
+- 2026-07-02：Global Generation Requirements 默认收起，收起态只展示当前语言与 Audience 摘要；展开后编辑。运行时要求追加到 System Prompt：Slice 仅注入 outputLanguage，Script Generation、API Build 与 Codex Build 注入 outputLanguage + audienceDesc。生成区块保持简洁，不包含“适应该学习者”或“冲突时以本区块为准”等扩展指令。
 - 2026-06-25：项目根目录最初缺少 `AGENTS.md` 和 `MEMORY.md`。
 - 2026-06-25：预期模板目录 `~/.codex/templates/` 不存在，因此依据用户提供的规则和仓库结构创建了最小可用版本。
 - 2026-06-25：工作区已有未跟踪的 `uploads/pdf_images/proj-*` 目录，属于用户数据，后续操作必须保留。

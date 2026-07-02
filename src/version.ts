@@ -12,7 +12,7 @@
 // 由 vite.config.ts 的 define 注入；tsc --noEmit 时声明可见
 declare const __BUILD_TIME__: string | undefined;
 
-export const APP_VERSION = "1.3.8";
+export const APP_VERSION = "1.3.9";
 // 构建时自动注入；兜底用于非 Vite 环境（如纯 tsc）
 export const VERSION_UPDATED_AT =
   typeof __BUILD_TIME__ !== "undefined"
@@ -22,6 +22,16 @@ export const VERSION_UPDATED_AT =
 export interface VersionEntry {
   version: string;
   updatedAt: string;
+  /**
+   * 该版本主 commit 的真实标题（通过 git log --format="%s" <hash> 获取）。
+   * 例如 "feat: persist AI workflow settings across browsers"。
+   * 不手写另一份摘要，与 git 历史保持一致。
+   */
+  note?: string;
+  /**
+   * 本次版本的具体变更内容（详细描述，可多条）。
+   * 与 note（commit 标题）互补：note 是 git 历史的标题，changes 是面向用户的变更说明。
+   */
   changes: string[];
   /**
    * 该版本对应的 git commit short hash（7 位）。
@@ -36,6 +46,21 @@ export interface VersionEntry {
  * 版本历史（最新在前）
  */
 export const VERSION_HISTORY: VersionEntry[] = [
+  {
+    version: "1.3.9",
+    updatedAt: "",
+    gitCommit: "",
+    note: "", // 提交后回填 commit 真实标题
+    changes: [
+      "新增 ai_entry_model_settings 数据库表（schema v8），Slice/Script/Build 三个 AI 调用入口的 provider+model 改由服务端全局保存，解决多浏览器配置不一致问题。",
+      "新增 ai-entry-model-settings.ts 共享契约：定义 valid call sites（slice/script/build）、非空规范化、默认值（deepseek/deepseek-v4-flash）和 bootstrap 合并行为。",
+      "首次升级通过 POST /api/ai-entry-model-settings/bootstrap 把当前浏览器旧 localStorage 选择写入缺失行，之后所有浏览器读取同一份服务端配置；localStorage 仅作缓存兼容。",
+      "server.ts 三个 AI 调用入口（parse-book/generate-script/generate-app-code）在调用前从数据库解析 provider+model，避免前端显示值与实际调用值不一致。",
+      "ModelSelector/App.tsx/AIManagement 启动时触发 bootstrap，选择变更即时 PUT 到服务端；AI Management 概览从服务端加载，全新浏览器不再显示空条目。",
+      "API Debug Drawer 的 Prompt 展示改为以 AI 接口 _meta.systemInstruction/_meta.userPrompt 返回的本次实际调用值为准（之前用数据库模板冒充实际值）；尚未调用时才回退显示模板，编辑模式始终只编辑模板。",
+      "新增 tests/ai-entry-model-settings.test.ts 和 tests/debug-prompt.test.ts 覆盖共享契约和 Prompt 调试展示逻辑。",
+    ],
+  },
   {
     version: "1.3.8",
     updatedAt: "2026-07-02 13:30:12 +0800",

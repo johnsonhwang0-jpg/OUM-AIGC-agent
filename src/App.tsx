@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo, Component, ErrorInfo, ReactNode } from "react";
 import {
   Upload, BookOpen, Sparkles, Play, Check, Plus, Trash2, Edit3, Layers,
-  MessageSquare, Send, RefreshCw, FileText, Settings, ArrowRight, Gamepad2,
+  MessageSquare, Send, RefreshCw, FileText, Settings, ArrowRight, ArrowLeft, Gamepad2,
   CheckCircle2, XCircle, Compass, HelpCircle, Info, Download, Copy, AlertCircle,
   Award, Trophy, ChevronRight, CornerDownRight, Volume2, Gamepad, Lock, Code2, Terminal,
   Maximize2, Minimize2, X, Eye, Scissors, FileCode, Rocket, Zap, Bot
@@ -60,7 +60,13 @@ import { AutomationPanel } from "./components/Automation";
 import { NewProjectModal, type NewProjectResult } from "./components/NewProjectModal";
 import { TaskManager } from "./components/TaskManager";
 import { HomeView, type HomeProject } from "./components/HomeView";
-import { ModelSelector, loadStoredSelection, type ModelSelection } from "./components/ModelSelector";
+import {
+  ModelSelector,
+  bootstrapModelSelections,
+  loadStoredSelection,
+  MODEL_SELECTION_UPDATED_EVENT,
+  type ModelSelection,
+} from "./components/ModelSelector";
 import { useAutomationJob } from "./hooks/useAutomationJob";
 
 // Extract valid HTML from AI response, stripping markdown fences and explanatory text
@@ -315,6 +321,30 @@ function greet(name) {
   const [buildModelConfig, setBuildModelConfig] = useState<ModelSelection>(
     () => loadStoredSelection("build") || { provider: "deepseek", model: "deepseek-v4-flash" }
   );
+
+  useEffect(() => {
+    let active = true;
+    bootstrapModelSelections()
+      .then(settings => {
+        if (!active) return;
+        setSliceModelConfig(settings.slice);
+        setScriptModelConfig(settings.script);
+        setBuildModelConfig(settings.build);
+      })
+      .catch(error => console.error("Failed to bootstrap AI entry model settings:", error));
+
+    const handleSelectionUpdate = (event: Event) => {
+      const detail = (event as CustomEvent<{ callSite: string; selection: ModelSelection }>).detail;
+      if (detail?.callSite === "slice") setSliceModelConfig(detail.selection);
+      if (detail?.callSite === "script") setScriptModelConfig(detail.selection);
+      if (detail?.callSite === "build") setBuildModelConfig(detail.selection);
+    };
+    window.addEventListener(MODEL_SELECTION_UPDATED_EVENT, handleSelectionUpdate);
+    return () => {
+      active = false;
+      window.removeEventListener(MODEL_SELECTION_UPDATED_EVENT, handleSelectionUpdate);
+    };
+  }, []);
 
   // Step 5 Build App 的执行模式：API（同步 LLM）/ Codex（异步 Agent）
   // 独立于 provider 选择，两种模式有各自的 UX
@@ -3939,7 +3969,8 @@ API地址：https://api.deepseek.com/chat/completions`}
 
           {/* Step 4: Simulation blueprint generation and editing panel */}
           {activeStep === 4 && (
-            <div className="p-4 flex-1 flex flex-col md:flex-row gap-4 overflow-hidden h-full z-10 animate-fadeIn">
+            <div className="flex-1 flex flex-col overflow-hidden h-full z-10 animate-fadeIn">
+              <div className="p-4 flex-1 flex flex-col md:flex-row gap-4 overflow-hidden min-h-0">
               
               {/* Sub Column left sidebar: Modules Menu list */}
               <div className="w-full md:w-64 border border-white/10 rounded-2xl bg-[#0a0a0f] p-3 space-y-2 shrink-0 flex flex-col overflow-y-auto max-h-[220px] md:max-h-none">
@@ -4003,14 +4034,6 @@ API地址：https://api.deepseek.com/chat/completions`}
                   );
                 })}
 
-                <div className="pt-2 shrink-0 border-t border-white/10 mt-auto">
-                  <button 
-                    onClick={() => setActiveStep(2)}
-                    className="w-full text-center text-xs font-semibold py-2 bg-white/5 hover:bg-white/10 text-slate-300 rounded-xl block border border-white/10 transition cursor-pointer"
-                  >
-                    {language === "en" ? "⚙️ Back to Outline Editing" : "⚙️ 返工修改大纲设定"}
-                  </button>
-                </div>
               </div>
 
               {/* Sub Column Middle/Right: Interactive Simulator Terminal & raw scripts files */}
@@ -4031,29 +4054,21 @@ API地址：https://api.deepseek.com/chat/completions`}
                   <div className="flex items-center gap-2">
                     <button 
                       onClick={() => setShowApiDrawer(true)}
-                      className="p-2 rounded-lg transition cursor-pointer bg-white/5 text-slate-400 hover:bg-white/10 border border-white/10"
+                      className="px-3 py-2 rounded-lg transition cursor-pointer bg-white/5 text-slate-300 hover:bg-white/10 border border-white/10 text-xs font-semibold flex items-center gap-1.5"
                       title={language === "en" ? "API Debug" : "API 调试"}
                     >
                       <Settings className="w-4 h-4" />
+                      {language === "en" ? "Generation Settings" : "生成设置"}
                     </button>
 
-                    <button
+                    {activeModule?.scriptStatus === 'completed' && <button
                       onClick={() => activeModule && handleGenerateScript(activeModule.id)}
-                      disabled={!activeModule || activeModule.scriptStatus === 'generating' || isProjectLocked}
-                      className="text-xs px-4 py-2 rounded-lg font-semibold transition flex items-center gap-1.5 cursor-pointer bg-gradient-to-r from-purple-500 to-cyan-500 hover:from-purple-600 hover:to-cyan-600 text-white shadow-[0_0_15px_rgba(168,85,247,0.3)] disabled:opacity-50 disabled:cursor-not-allowed"
+                      disabled={isProjectLocked}
+                      className="text-xs px-3 py-2 rounded-lg font-semibold transition flex items-center gap-1.5 cursor-pointer bg-white/5 hover:bg-white/10 border border-white/10 text-slate-300 disabled:opacity-50 disabled:cursor-not-allowed"
                     >
-                      {activeModule.scriptStatus === 'generating' ? (
-                        <>
-                          <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                          {language === "en" ? "Generating..." : "生成中..."}
-                        </>
-                      ) : (
-                        <>
-                          <Sparkles className="w-3.5 h-3.5" />
-                          {language === "en" ? "Generate Interactive Script" : "生成互动脚本"}
-                        </>
-                      )}
-                    </button>
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      {language === "en" ? "Regenerate" : "重新生成"}
+                    </button>}
                   </div>
                 </div>
 
@@ -4179,17 +4194,6 @@ API地址：https://api.deepseek.com/chat/completions`}
                           >
                             {scriptCopySuccess ? <><Check className="w-3.5 h-3.5 text-emerald-400" /> {language === "en" ? "Copied" : "已复制"}</> : <><Copy className="w-3.5 h-3.5" /> {language === "en" ? "Copy Markdown" : "复制 Markdown"}</>}
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setActiveStep(4);
-                              addAgentMessage(language === "en" ? "✅ Simulator script confirmed. You can now hand this Markdown brief to the next step AI coding to generate the full interactive webpage." : "✅ 模拟器脚本已确认。你现在可以把这份 Markdown brief 交给下一步 AI coding 生成完整互动网页。", 'script_ready');
-                            }}
-                            className="bg-cyan-500 hover:bg-cyan-600 text-white text-xs font-semibold px-4 py-1.5 rounded-lg flex items-center gap-1 transition shadow-[0_0_12px_rgba(6,182,212,0.3)] cursor-pointer"
-                          >
-                            <CheckCircle2 className="w-3.5 h-3.5" />
-                            {language === "en" ? "Confirm Script" : "确认脚本"}
-                          </button>
                         </div>
                       </div>
 
@@ -4232,6 +4236,40 @@ API地址：https://api.deepseek.com/chat/completions`}
 
                 </div>
 
+              </div>
+
+              </div>
+
+              {/* Stage Navigation Bar */}
+              <div className="shrink-0 bg-[#050508]/90 backdrop-blur-md border-t border-white/10 px-5 py-4 z-20">
+                <div className="max-w-[1300px] mx-auto flex items-center justify-between gap-4">
+                  <button
+                    type="button"
+                    onClick={() => setActiveStep(3)}
+                    className="px-5 py-2.5 border border-white/10 text-slate-300 bg-white/5 hover:bg-white/10 font-semibold rounded-xl text-sm transition flex items-center gap-2 cursor-pointer"
+                  >
+                    <ArrowLeft className="w-4 h-4" />
+                    {language === "en" ? "Back to Extract" : "返回内容提取"}
+                  </button>
+
+                  <div className="hidden sm:flex items-center gap-2 text-xs text-slate-500">
+                    <span className="font-mono text-slate-400">{Object.keys(savedScripts).length}/{modules.length}</span>
+                    {language === "en" ? "scripts ready" : "个脚本已生成"}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveStep(5);
+                      addAgentMessage(language === "en" ? "✅ Script ready. Continue to Build App." : "✅ 互动脚本已准备好，继续进入 App 构建。", 'script_ready');
+                    }}
+                    disabled={!modules.some(module => module.scriptStatus === 'completed')}
+                    className="px-6 py-2.5 bg-cyan-500 hover:bg-cyan-600 text-white font-bold rounded-xl text-sm flex items-center gap-2 transition shadow-[0_0_20px_rgba(6,182,212,0.35)] border border-cyan-400/25 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed disabled:hover:bg-cyan-500 disabled:shadow-none"
+                  >
+                    {language === "en" ? "Continue to Build App" : "进入 App 构建"}
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                </div>
               </div>
 
             </div>

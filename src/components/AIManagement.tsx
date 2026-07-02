@@ -1,8 +1,8 @@
 import { useState, useEffect } from "react";
-import { ArrowLeft, Plus, Trash2, X, Copy, Cpu, Edit3, Check, Languages, Users, Save } from "lucide-react";
+import { ArrowLeft, Plus, Trash2, X, Copy, Cpu, Edit3, Check, Languages, Users, Save, ChevronDown } from "lucide-react";
 import { useLanguage } from "../i18n/LanguageContext";
 import { PROVIDERS } from "../providers";
-import { loadStoredSelection, ModelSelectorInline, type ModelSelection } from "./ModelSelector";
+import { bootstrapModelSelections, loadStoredSelection, ModelSelectorInline, type ModelSelection } from "./ModelSelector";
 import { buildGenerationContextBlock, type OutputLanguage } from "../../generation-context";
 
 interface PromptTemplate {
@@ -444,6 +444,7 @@ export function PromptTab({ language }: { language: "zh" | "en" }) {
   const [audienceProfiles, setAudienceProfiles] = useState<AudienceProfile[]>([]);
   const [settingsSaving, setSettingsSaving] = useState(false);
   const [settingsSaved, setSettingsSaved] = useState(false);
+  const [generationSettingsExpanded, setGenerationSettingsExpanded] = useState(false);
 
   const currentEntry = AI_ENTRIES.find(e => e.key === selectedEntry)!;
   const currentGroup = MAIN_GROUPS.find(g => g.entries.includes(selectedEntry))!;
@@ -723,28 +724,33 @@ export function PromptTab({ language }: { language: "zh" | "en" }) {
       {/* Right: Flat Prompt List Table */}
       <div className="flex-1 overflow-y-auto p-6">
         <section className="mb-6 rounded-xl border border-purple-500/25 bg-gradient-to-br from-purple-500/10 via-white/[0.03] to-cyan-500/5 p-4">
-          <div className="mb-4 flex items-start justify-between gap-4">
+          <div className={`flex items-start justify-between gap-4 ${generationSettingsExpanded ? "mb-4" : ""}`}>
             <div>
               <h2 className="flex items-center gap-2 text-sm font-bold text-white">
                 <Languages className="h-4 w-4 text-purple-300" />
                 {t("全局生成要求", "Global Generation Requirements")}
               </h2>
-              <p className="mt-1 text-[11px] text-slate-400">
-                {t("统一追加到 Slice、Script、API Build 与 Codex Build 的最终 System Prompt。", "Appended to the final system prompt for Slice, Script, API Build, and Codex Build.")}
-              </p>
+              <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px]">
+                <span className="rounded-md border border-purple-400/20 bg-purple-500/10 px-2 py-1 text-purple-200">
+                  {outputLanguage === "zh-CN" ? "简体中文" : outputLanguage === "zh-TW" ? "繁體中文" : "English"}
+                </span>
+                <span className="max-w-xl truncate rounded-md border border-white/10 bg-white/5 px-2 py-1 text-slate-300" title={audienceDesc || undefined}>
+                  {audienceDesc || t("未设置 Audience", "No audience configured")}
+                </span>
+              </div>
             </div>
             <button
               type="button"
-              onClick={saveGenerationSettings}
-              disabled={settingsSaving}
-              className="flex shrink-0 items-center gap-1.5 rounded-lg border border-purple-400/30 bg-purple-500/20 px-3 py-2 text-xs font-semibold text-purple-100 transition hover:bg-purple-500/30 disabled:cursor-not-allowed disabled:opacity-50"
+              onClick={() => setGenerationSettingsExpanded(expanded => !expanded)}
+              aria-expanded={generationSettingsExpanded}
+              className="flex shrink-0 items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-xs font-semibold text-slate-200 transition hover:border-purple-400/30 hover:bg-purple-500/10"
             >
-              {settingsSaved ? <Check className="h-3.5 w-3.5" /> : <Save className="h-3.5 w-3.5" />}
-              {settingsSaving ? t("保存中...", "Saving...") : settingsSaved ? t("已保存", "Saved") : t("保存全局配置", "Save Global Settings")}
+              {generationSettingsExpanded ? t("收起", "Collapse") : t("编辑", "Edit")}
+              <ChevronDown className={`h-3.5 w-3.5 transition-transform ${generationSettingsExpanded ? "rotate-180" : ""}`} />
             </button>
           </div>
 
-          <div className="grid gap-4 xl:grid-cols-[220px_minmax(320px,1fr)_minmax(320px,1fr)]">
+          {generationSettingsExpanded && <div className="grid gap-4 border-t border-white/5 pt-4 xl:grid-cols-[220px_minmax(320px,1fr)_minmax(320px,1fr)]">
             <div>
               <label htmlFor="global-output-language" className="mb-1.5 block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
                 Output Language
@@ -810,8 +816,20 @@ export function PromptTab({ language }: { language: "zh" | "en" }) {
               <pre className="min-h-24 whitespace-pre-wrap rounded-lg border border-cyan-500/15 bg-black/30 p-3 text-[10px] leading-relaxed text-cyan-100/80">
                 {buildGenerationContextBlock({ outputLanguage, audienceDesc })}
               </pre>
+              <p className="mt-2 text-[10px] leading-relaxed text-slate-500">
+                {t("Slice 仅使用语言；Script Generation 与 Build App 使用语言和 Audience。以上内容追加到 System Prompt。", "Slice uses language only; Script Generation and Build App use both language and audience. These values are appended to the system prompt.")}
+              </p>
+              <button
+                type="button"
+                onClick={saveGenerationSettings}
+                disabled={settingsSaving}
+                className="mt-3 flex items-center gap-1.5 rounded-lg border border-purple-400/30 bg-purple-500/20 px-3 py-2 text-xs font-semibold text-purple-100 transition hover:bg-purple-500/30 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {settingsSaved ? <Check className="h-3.5 w-3.5" /> : <Save className="h-3.5 w-3.5" />}
+                {settingsSaving ? t("保存中...", "Saving...") : settingsSaved ? t("已保存", "Saved") : t("保存全局配置", "Save Global Settings")}
+              </button>
             </div>
-          </div>
+          </div>}
         </section>
 
         {/* Build App 组子 tab：API / Codex CLI */}
@@ -1074,7 +1092,7 @@ export function PromptTab({ language }: { language: "zh" | "en" }) {
 
 // ==================== Model Tab ====================
 
-// 3 个 AI 调用入口当前使用的模型概览（从 localStorage 读取用户上次选择，可直接编辑）
+// 3 个 AI 调用入口当前使用的模型概览（服务端数据库为主，localStorage 仅作迁移缓存）
 function CurrentModelsOverview({ language }: { language: "zh" | "en" }) {
   const t = (zh: string, en: string) => language === "en" ? en : zh;
 
@@ -1084,14 +1102,24 @@ function CurrentModelsOverview({ language }: { language: "zh" | "en" }) {
     { site: "build" as const,   entry: AI_ENTRIES[2] },
   ];
 
-  // 3 个 callSite 的当前选择（从 localStorage 初始化）
-  const [selections, setSelections] = useState<Record<string, ModelSelection | null>>(() => ({
-    slice: loadStoredSelection("slice"),
-    script: loadStoredSelection("script"),
-    build: loadStoredSelection("build"),
+  const fallbackSelection = { provider: "deepseek", model: "deepseek-v4-flash" };
+  const [selections, setSelections] = useState<Record<string, ModelSelection>>(() => ({
+    slice: loadStoredSelection("slice") || fallbackSelection,
+    script: loadStoredSelection("script") || fallbackSelection,
+    build: loadStoredSelection("build") || fallbackSelection,
   }));
   // 当前正在编辑哪个 callSite，null 表示都不在编辑
   const [editingSite, setEditingSite] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    bootstrapModelSelections()
+      .then(settings => {
+        if (active) setSelections(settings);
+      })
+      .catch(error => console.error("Failed to load AI entry model settings:", error));
+    return () => { active = false; };
+  }, []);
 
   const handleSave = (site: string, sel: ModelSelection) => {
     setSelections(prev => ({ ...prev, [site]: sel }));
