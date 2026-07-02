@@ -2383,12 +2383,14 @@ ${script.conclusion}
         }
 
         const startedAt = Date.now();
-        const pollIntervalMs = 3000;
         const pollMaxMs = (timeoutSeconds + 60) * 1000;
         let lastStatus = 'queued';
         codexAbortRef.current = false;
 
         while (Date.now() - startedAt < pollMaxMs) {
+          // 动态间隔：queued 状态 Codex 还没开始执行，用 10s 减少无意义请求；
+          // running 状态用 3s 保持 events 进度感知
+          const pollIntervalMs = lastStatus === 'queued' ? 10000 : 3000;
           await new Promise(r => setTimeout(r, pollIntervalMs));
           if (codexAbortRef.current) {
             setCodexRunStatus('stopped');
@@ -4050,25 +4052,32 @@ API地址：https://api.deepseek.com/chat/completions`}
                     </h4>
                   </div>
 
-                  {/* Action Buttons */}
-                  <div className="flex items-center gap-2">
-                    <button 
+                  {/* Action Buttons：生成/重新生成 按钮 + Setting 图标 */}
+                  <div className="flex items-center gap-1.5">
+                    {activeModule && (
+                      <button
+                        onClick={() => handleGenerateScript(activeModule.id)}
+                        disabled={isProjectLocked || activeModule.scriptStatus === 'generating'}
+                        className="text-xs px-3 py-2 rounded-lg font-bold transition flex items-center gap-1.5 cursor-pointer text-white bg-cyan-500 hover:bg-cyan-600 border border-cyan-400/20 shadow-[0_0_15px_rgba(6,182,212,0.3)] disabled:opacity-50 disabled:cursor-not-allowed"
+                      >
+                        {activeModule.scriptStatus === 'generating' ? (
+                          <><RefreshCw className="w-3.5 h-3.5 animate-spin" /> {language === "en" ? "Generating..." : "生成中..."}</>
+                        ) : activeModule.scriptStatus === 'completed' ? (
+                          <><RefreshCw className="w-3.5 h-3.5" /> {language === "en" ? "Regenerate" : "重新生成"}</>
+                        ) : activeModule.scriptStatus === 'failed' ? (
+                          <><RefreshCw className="w-3.5 h-3.5" /> {language === "en" ? "Retry" : "重试"}</>
+                        ) : (
+                          <><Sparkles className="w-3.5 h-3.5" /> {language === "en" ? "Generate Script" : "生成脚本"}</>
+                        )}
+                      </button>
+                    )}
+                    <button
                       onClick={() => setShowApiDrawer(true)}
-                      className="px-3 py-2 rounded-lg transition cursor-pointer bg-white/5 text-slate-300 hover:bg-white/10 border border-white/10 text-xs font-semibold flex items-center gap-1.5"
-                      title={language === "en" ? "API Debug" : "API 调试"}
+                      className="p-2 rounded-lg transition cursor-pointer bg-white/5 text-slate-300 hover:bg-white/10 border border-white/10"
+                      title={language === "en" ? "Generation Settings" : "生成设置"}
                     >
                       <Settings className="w-4 h-4" />
-                      {language === "en" ? "Generation Settings" : "生成设置"}
                     </button>
-
-                    {activeModule?.scriptStatus === 'completed' && <button
-                      onClick={() => activeModule && handleGenerateScript(activeModule.id)}
-                      disabled={isProjectLocked}
-                      className="text-xs px-3 py-2 rounded-lg font-semibold transition flex items-center gap-1.5 cursor-pointer bg-white/5 hover:bg-white/10 border border-white/10 text-slate-300 disabled:opacity-50 disabled:cursor-not-allowed"
-                    >
-                      <RefreshCw className="w-3.5 h-3.5" />
-                      {language === "en" ? "Regenerate" : "重新生成"}
-                    </button>}
                   </div>
                 </div>
 
@@ -4155,15 +4164,9 @@ API地址：https://api.deepseek.com/chat/completions`}
                         {language === "en" ? "Not generating a question bank or A/B/C/D multiple choice questions, but generating a simulator design brief complete with 'scene objects, state variables, user actions, feedback rules, and completion conditions'." : "不是生成题库，也不是让学生做 A/B/C/D 选择题，而是生成一个「场景对象、状态变量、用户操作、反馈规则、完成条件」齐备的模拟器设计 brief。"}
                       </div>
 
-                      <button
-                        type="button"
-                        onClick={() => handleGenerateScript(activeModule.id)}
-                        disabled={isProjectLocked}
-                        className="w-full py-3.5 rounded-xl font-bold flex items-center justify-center gap-1.5 transition text-xs shadow-[0_0_20px_rgba(6,182,212,0.15)] cursor-pointer bg-cyan-500 hover:bg-cyan-600 text-white border border-cyan-400/20 active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-cyan-500 disabled:active:scale-100"
-                      >
-                        <Sparkles className="w-3.5 h-3.5 text-white" />
-                        {language === "en" ? "Generate Interactive Simulator Script for This Slice" : "生成本切片的互动模拟器脚本"}
-                      </button>
+                      <div className="text-center text-[10px] text-slate-500 leading-relaxed">
+                        {language === "en" ? "Click \"Generate Script\" in the top bar to start." : "点击上方「生成脚本」按钮开始生成。"}
+                      </div>
                     </div>
                   ) : activeModule.scriptStatus === 'completed' && getSimulationMarkdown(activeModule) ? (
                     <div className="h-full flex flex-col gap-3">

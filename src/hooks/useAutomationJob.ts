@@ -11,7 +11,7 @@ interface UseAutomationJobResult {
   connected: boolean;
   error: string | null;
   parseBookDone: boolean;
-  start: (projectId: string, opts?: { concurrency?: number; model?: string }) => Promise<string>;
+  start: (projectId: string, opts?: { concurrency?: number }) => Promise<string>;
   pause: () => Promise<void>;
   resume: () => Promise<void>;
   cancel: () => Promise<void>;
@@ -194,7 +194,7 @@ export function useAutomationJob(jobId: string | null): UseAutomationJobResult {
   }, [jobId, fetchSnapshot, scheduleSnapshot]);
 
   // 控制操作
-  const start = useCallback(async (projectId: string, opts?: { concurrency?: number; model?: string }): Promise<string> => {
+  const start = useCallback(async (projectId: string, opts?: { concurrency?: number }): Promise<string> => {
     setError(null);
     const res = await fetch("/api/automation/start", {
       method: "POST",

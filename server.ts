@@ -280,112 +280,6 @@ async function resolveCredentials(provider: string): Promise<{ apiKey: string; b
 // ==================== Codex CLI 调用（异步 Run + 轮询 + 取结果）====================
 const CODEX_API_BASE_URL = "https://codex-api.tangyinx.com";
 
-/**
- * 调用 Codex API 创建 run 并轮询直到完成，返回 final_response
- * - 用 codex_configs 表中的 token/sandbox/timeout/skills
- * - prompt 前会拼接 default skills（如 "$using-superpowers $verification-before-completion"）
- * - 失败/超时会抛错
- */
-async function callCodexRun(promptText: string, systemInstruction: string): Promise<string> {
-  const cfg = await getCodexConfig();
-  if (!cfg || !cfg.token) {
-    throw new Error("Codex 未配置：请在 Setting → AI 调用 → Codex CLI 中配置 Token");
-  }
-
-  // 拼 skills：把 defaultSkills 转成 "$skill1 $skill2" 前缀
-  const skillsArr = (cfg.defaultSkills || "")
-    .split(",")
-    .map(s => s.trim())
-    .filter(Boolean);
-  const skillsPrefix = skillsArr.length > 0 ? `${skillsArr.join(" ")}\n\n` : "";
-
-  // System instruction 作为 prompt 前置上下文（Codex API 只有一个 prompt 字段）
-  // Codex 是 Agent，默认会输出自然语言总结；这里强制要求只返回完整 HTML
-  const outputConstraint = `\n\n【输出要求】请直接输出一个完整的、可独立运行的 HTML 文件（以 <!DOCTYPE html> 开头），不要输出任何解释、思考过程或 markdown 代码块标记。所有 CSS 和 JS 内联在 <style> 和 <script> 标签中。`;
-  const fullPrompt = `${skillsPrefix}${systemInstruction}\n\n${promptText}${outputConstraint}`;
-
-  const sandbox = cfg.defaultSandbox === "workspace-write" ? "workspace-write" : "read-only";
-  const timeoutSeconds = Math.min(1800, Math.max(30, cfg.defaultTimeoutSeconds || 120));
-
-  console.log(`🔄 [callCodexRun] sandbox=${sandbox} timeout=${timeoutSeconds}s skills=${skillsArr.length}`);
-
-  // 1. 创建 run
-  const createRes = await fetch(`${CODEX_API_BASE_URL}/runs`, {
-    method: "POST",
-    headers: {
-      "Authorization": `Bearer ${cfg.token}`,
-      "Content-Type": "application/json",
-      "Accept": "application/json",
-    },
-    body: JSON.stringify({
-      prompt: fullPrompt,
-      sandbox,
-      timeout_seconds: timeoutSeconds,
-    }),
-  });
-  if (!createRes.ok) {
-    const errText = await createRes.text();
-    throw new Error(`Codex create run failed: HTTP ${createRes.status} - ${errText.slice(0, 300)}`);
-  }
-  const createData = await createRes.json();
-  const runId = createData?.run?.id;
-  if (!runId) {
-    throw new Error(`Codex create run returned no id: ${JSON.stringify(createData).slice(0, 300)}`);
-  }
-  console.log(`✅ [callCodexRun] run created: ${runId}`);
-
-  // 2. 轮询直到终态（3s 间隔，最多等 timeoutSeconds + 60s 的轮询余量）
-  const pollIntervalMs = 3000;
-  const pollMaxMs = (timeoutSeconds + 60) * 1000;
-  const startedAt = Date.now();
-  let lastStatus = "queued";
-
-  while (Date.now() - startedAt < pollMaxMs) {
-    await new Promise(r => setTimeout(r, pollIntervalMs));
-    const statusRes = await fetch(`${CODEX_API_BASE_URL}/runs/${runId}`, {
-      headers: { "Authorization": `Bearer ${cfg.token}` },
-    });
-    if (!statusRes.ok) {
-      const errText = await statusRes.text();
-      throw new Error(`Codex poll status failed: HTTP ${statusRes.status} - ${errText.slice(0, 200)}`);
-    }
-    const statusData = await statusRes.json();
-    lastStatus = statusData?.run?.status || "unknown";
-    console.log(`⏳ [callCodexRun] ${runId} status=${lastStatus} elapsed=${Math.round((Date.now() - startedAt) / 1000)}s`);
-
-    if (lastStatus === "completed" || lastStatus === "failed") break;
-  }
-
-  if (lastStatus !== "completed" && lastStatus !== "failed") {
-    throw new Error(`Codex run timed out after ${Math.round((Date.now() - startedAt) / 1000)}s (last status: ${lastStatus})`);
-  }
-
-  // 3. 取结果
-  const resultRes = await fetch(`${CODEX_API_BASE_URL}/runs/${runId}/result`, {
-    headers: { "Authorization": `Bearer ${cfg.token}` },
-  });
-  if (!resultRes.ok) {
-    const errText = await resultRes.text();
-    throw new Error(`Codex get result failed: HTTP ${resultRes.status} - ${errText.slice(0, 200)}`);
-  }
-  const resultData = await resultRes.json();
-
-  if (resultData.status === "failed") {
-    throw new Error(`Codex run failed: ${resultData.error || "unknown error"}`);
-  }
-
-  const finalResponse = resultData.final_response;
-  if (!finalResponse || typeof finalResponse !== "string") {
-    console.error(`❌ [callCodexRun] ${runId} final_response empty or not string. Result keys:`, Object.keys(resultData));
-    console.error(`❌ [callCodexRun] full resultData:`, JSON.stringify(resultData).slice(0, 1000));
-    throw new Error(`Codex run completed but final_response is empty`);
-  }
-  console.log(`✅ [callCodexRun] ${runId} completed, response length=${finalResponse.length}`);
-  console.log(`📝 [callCodexRun] first 800 chars:\n${finalResponse.slice(0, 800)}`);
-  console.log(`📝 [callCodexRun] last 300 chars:\n${finalResponse.slice(-300)}`);
-  return finalResponse;
-}
-
 // ==================== Codex 异步轮询架构（拆分为 start/poll/result 三步）====================
 
 /** 构建 Codex prompt（skills 前缀 + system + user）。
@@ -621,6 +515,99 @@ async function callAIByProvider(
   }
 
   return accumulated;
+}
+
+/**
+ * 确保 HTML 代码完整（有 </html> 结束标签）。
+ * callAIByProvider 已基于 finishReason=length 做了 token 级续写，
+ * 但模型可能返回 finishReason=stop 却漏了 </html>。
+ * 本函数检测 HTML 结构完整性，不完整则主动续写，保持和 AI 的连线直到产出完整 HTML。
+ */
+async function ensureCompleteHtml(
+  provider: string,
+  model: string,
+  prompt: string,
+  systemPrompt: string,
+  initialHtml: string,
+): Promise<string> {
+  let html = initialHtml;
+  const maxRounds = 8;
+
+  for (let round = 0; round < maxRounds; round++) {
+    const trimmed = html.trim();
+    // 检测是否已完整：以 </html> 结尾（允许尾部空白）
+    if (/<\/html>\s*$/i.test(trimmed)) {
+      console.log(`✅ [ensureCompleteHtml] round ${round}: HTML 完整（检测到 </html>），总长度=${html.length}`);
+      break;
+    }
+
+    console.log(`🔄 [ensureCompleteHtml] round ${round + 1}: HTML 不完整（无 </html>），当前长度=${html.length}，续写...`);
+
+    // 提取尾部作为续写锚点，帮助模型定位接续点
+    const tail = html.slice(-400);
+
+    const continueMessages = [
+      { role: "system" as const, content: systemPrompt },
+      { role: "user" as const, content: prompt },
+      { role: "assistant" as const, content: html },
+      {
+        role: "user" as const,
+        content: `你的 HTML 代码还没写完，缺少 </html> 结束标签。请直接从以下内容结尾处接着输出剩余的 HTML 代码。要求：\n1. 不要重复已有内容\n2. 不要输出 markdown 代码块标记（不要用 \`\`\`）\n3. 直接输出 HTML 标签\n4. 补全到 </html> 结束\n\n已有内容结尾：\n...${tail}`,
+      },
+    ];
+
+    const { apiKey, baseUrl } = await resolveCredentials(provider);
+    const chatUrl = getChatCompletionsUrl(provider, baseUrl);
+
+    let result;
+    try {
+      result = await streamChatCompletion({
+        url: chatUrl,
+        apiKey,
+        model,
+        messages: continueMessages,
+        maxTokens: 8000,
+        jsonMode: false,
+        thinking: provider === "deepseek" ? "disabled" : undefined,
+      });
+    } catch (err: any) {
+      console.warn(`⚠️ [ensureCompleteHtml] round ${round + 1} 续写失败: ${err?.message || err}，停止续写`);
+      break;
+    }
+
+    let continuation = result.content.trim();
+    // 去掉可能的 markdown 代码块标记
+    continuation = continuation.replace(/^```(?:html|HTML)?\s*\n?/i, "").replace(/\n?\s*```$/i, "");
+
+    if (!continuation) {
+      console.warn(`⚠️ [ensureCompleteHtml] round ${round + 1}: 续写返回空内容，停止`);
+      break;
+    }
+
+    // 重叠去重后拼接
+    html = dedupeOverlap(html, continuation);
+    console.log(`[ensureCompleteHtml] round ${round + 1}: +${continuation.length} chars, 总长度=${html.length}, finish=${result.finishReason}`);
+  }
+
+  return html;
+}
+
+/**
+ * 去除续写内容开头与已有内容结尾的重叠部分。
+ * 模型续写时常会重复输出结尾的一小段，导致拼接后出现重复。
+ */
+function dedupeOverlap(existing: string, continuation: string): string {
+  if (!continuation) return existing;
+  const existingTail = existing.slice(-600);
+  const contHead = continuation.slice(0, 300);
+  // 从长到短查找重叠
+  for (let len = Math.min(contHead.length, existingTail.length); len > 15; len--) {
+    const overlap = contHead.slice(0, len);
+    if (existingTail.endsWith(overlap)) {
+      return existing + continuation.slice(len);
+    }
+  }
+  return existing + continuation;
 }
 
 // Ensure server is up and responsive
@@ -1648,7 +1635,6 @@ ${(extractedContent || "General academic curriculum rules relative to " + chapte
 });
 
 app.post("/api/generate-app-code", async (req, res) => {
-  const buildMode = req.body?.mode === "codex" ? "codex" : "api";
   try {
     const { provider: appProvider, model: appModel } = await getAiEntryModelSetting("build");
     const { bookTitle, chapterTitle, coveredChapters, scriptMarkdown, systemPrompt, userPromptTemplate } = req.body;
@@ -1673,18 +1659,13 @@ ${scriptMarkdown}`;
         })
       : defaultPromptText;
 
-    let outputText: string;
-    let rawCodexResponse: string | undefined;
-    if (buildMode === "codex") {
-      // Codex CLI 渠道：调用 Codex API（异步 run + 轮询）
-      console.log(`🔄 [generate-app-code] mode=codex, calling Codex API...`);
-      outputText = await callCodexRun(promptText, systemInstruction);
-      rawCodexResponse = outputText; // 保留原始返回，供前端 debug 查看
-    } else {
-      // 阶段 2：按前端选择的 provider + model 调用
-      console.log(`🔄 [generate-app-code] mode=api provider=${appProvider} model=${appModel}`);
-      outputText = await callAIByProvider(appProvider, appModel, promptText, systemInstruction, 32000, false);
-    }
+    // API 模式：按 DB 配置的 provider + model 调用
+    // Codex 模式已迁移到独立的 /api/codex-build/* 异步轮询架构
+    console.log(`🔄 [generate-app-code] provider=${appProvider} model=${appModel}`);
+    let outputText = await callAIByProvider(appProvider, appModel, promptText, systemInstruction, 32000, false);
+    // HTML 完整性保障：callAIByProvider 已做 token 级续写，但仍可能漏 </html>，
+    // 这里检测结构完整性，不完整则继续续写直到产出完整 HTML
+    outputText = await ensureCompleteHtml(appProvider, appModel, promptText, systemInstruction, outputText);
 
     // Strip markdown code fences and any explanatory text before/after code
     let code = outputText.trim();
@@ -1695,13 +1676,7 @@ ${scriptMarkdown}`;
     code = code.replace(/```(?:html|HTML)?\s*\n?/gi, "");
     code = code.trim();
 
-    // codex 模式下额外返回原始响应，方便前端 debug 排查黑屏问题
-    const respPayload: any = { code, model: appModel, provider: appProvider };
-    if (rawCodexResponse !== undefined) {
-      respPayload.rawCodexResponse = rawCodexResponse;
-      respPayload.mode = "codex";
-    }
-    res.json(respPayload);
+    res.json({ code, model: appModel, provider: appProvider });
   } catch (error: any) {
     console.error("Error generating app code:", error);
     res.status(500).json({ error: error.message || "Failed to generate app code" });
@@ -3380,9 +3355,9 @@ async function startServer() {
   // 启动自动化任务
   app.post("/api/automation/start", async (req, res) => {
     try {
-      const { projectId, concurrency, model } = req.body;
+      const { projectId, concurrency } = req.body;
       if (!projectId) return res.status(400).json({ error: "缺少 projectId" });
-      const job = await startAutomationJob(projectId, { concurrency, model });
+      const job = await startAutomationJob(projectId, { concurrency });
       res.json({ job });
     } catch (error: any) {
       res.status(500).json({ error: error.message });

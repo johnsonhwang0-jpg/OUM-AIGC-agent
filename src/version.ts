@@ -12,7 +12,7 @@
 // 由 vite.config.ts 的 define 注入；tsc --noEmit 时声明可见
 declare const __BUILD_TIME__: string | undefined;
 
-export const APP_VERSION = "1.3.9";
+export const APP_VERSION = "1.3.10";
 // 构建时自动注入；兜底用于非 Vite 环境（如纯 tsc）
 export const VERSION_UPDATED_AT =
   typeof __BUILD_TIME__ !== "undefined"
@@ -46,6 +46,18 @@ export interface VersionEntry {
  * 版本历史（最新在前）
  */
 export const VERSION_HISTORY: VersionEntry[] = [
+  {
+    version: "1.3.10",
+    updatedAt: "",
+    gitCommit: "",
+    note: "",
+    changes: [
+      "修复自动模式（启动/恢复/重试）硬编码 deepseek-v4-flash 模型的问题：orchestrator 移除整个 model 参数透传链路，三个阶段改由 server.ts 端点统一从 ai_entry_model_settings 表读取模型，与手动模式行为一致。",
+      "修复删除项目时残留孤立数据的问题：deleteProject 补齐 extracted_content 和 generated_app_code 两张表的级联删除（sql.js 默认不启用外键级联）。",
+      "清理 callCodexRun 同步版死代码（约 110 行）：前端已改用 /api/codex-build/* 异步三步式，/api/generate-app-code 路由简化为纯 API 模式，消除范式不一致风险。",
+      "优化 Codex 轮询间隔：queued 状态改 10s（Codex 尚未开始执行），running 状态保持 3s（保留 events 进度感知），减少长任务无意义请求。"
+    ]
+  },
   {
     version: "1.3.9",
     updatedAt: "2026-07-02 17:08:58",

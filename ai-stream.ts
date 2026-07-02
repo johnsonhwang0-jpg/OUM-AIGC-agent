@@ -144,7 +144,6 @@ export async function streamChatCompletion(
       messages: options.messages,
       temperature: options.temperature ?? 0.7,
       max_tokens: options.maxTokens,
-      stop: null,
       stream: true,
       stream_options: { include_usage: true },
       ...(options.thinking ? { thinking: { type: options.thinking } } : {}),

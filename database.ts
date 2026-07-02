@@ -834,7 +834,10 @@ export async function getAllProjects(): Promise<Project[]> {
 
 export async function deleteProject(id: string): Promise<void> {
   const database = await getDatabase();
+  // 级联清理所有关联数据（sql.js 默认不启用外键级联，需手动删）
   database.run(`DELETE FROM module_scripts WHERE projectId = ?`, [id]);
+  database.run(`DELETE FROM extracted_content WHERE projectId = ?`, [id]);
+  database.run(`DELETE FROM generated_app_code WHERE projectId = ?`, [id]);
   database.run(`DELETE FROM automation_tasks WHERE projectId = ?`, [id]);
   database.run(`DELETE FROM automation_jobs WHERE projectId = ?`, [id]);
   database.run(`DELETE FROM projects WHERE id = ?`, [id]);
