@@ -1,8 +1,9 @@
 import { useState, useEffect } from "react";
-import { ArrowLeft, Plus, Trash2, X, Copy, Cpu, Edit3, Check } from "lucide-react";
+import { ArrowLeft, Plus, Trash2, X, Copy, Cpu, Edit3, Check, Languages, Users, Save } from "lucide-react";
 import { useLanguage } from "../i18n/LanguageContext";
 import { PROVIDERS } from "../providers";
 import { loadStoredSelection, ModelSelectorInline, type ModelSelection } from "./ModelSelector";
+import { buildGenerationContextBlock, type OutputLanguage } from "../../generation-context";
 
 interface PromptTemplate {
   id: string;
@@ -14,6 +15,13 @@ interface PromptTemplate {
   note: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+interface AudienceProfile {
+  id: string;
+  description: string;
+  createdAt: string;
+  lastUsedAt: string;
 }
 
 // API Key（provider 级别），与后端 database.ts ApiKey 对应
@@ -431,6 +439,11 @@ export function PromptTab({ language }: { language: "zh" | "en" }) {
   const [showEditModal, setShowEditModal] = useState(false);
   const [editingPrompt, setEditingPrompt] = useState<Partial<PromptTemplate> | null>(null);
   const [loading, setLoading] = useState(false);
+  const [outputLanguage, setOutputLanguage] = useState<OutputLanguage>("zh-CN");
+  const [audienceDesc, setAudienceDesc] = useState("");
+  const [audienceProfiles, setAudienceProfiles] = useState<AudienceProfile[]>([]);
+  const [settingsSaving, setSettingsSaving] = useState(false);
+  const [settingsSaved, setSettingsSaved] = useState(false);
 
   const currentEntry = AI_ENTRIES.find(e => e.key === selectedEntry)!;
   const currentGroup = MAIN_GROUPS.find(g => g.entries.includes(selectedEntry))!;
@@ -442,6 +455,58 @@ export function PromptTab({ language }: { language: "zh" | "en" }) {
   };
 
   const t = (zh: string, en: string) => language === "en" ? en : zh;
+
+  const loadGenerationSettings = async () => {
+    try {
+      const [settingsRes, profilesRes] = await Promise.all([
+        fetch("/api/generation-settings"),
+        fetch("/api/audience-profiles"),
+      ]);
+      const settings = await settingsRes.json();
+      const profiles = await profilesRes.json();
+      setOutputLanguage(settings.outputLanguage || "zh-CN");
+      setAudienceDesc(settings.audienceDesc || "");
+      setAudienceProfiles(Array.isArray(profiles) ? profiles : []);
+    } catch (error) {
+      console.error("Failed to load generation settings:", error);
+    }
+  };
+
+  const saveGenerationSettings = async () => {
+    setSettingsSaving(true);
+    setSettingsSaved(false);
+    try {
+      const response = await fetch("/api/generation-settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ outputLanguage, audienceDesc }),
+      });
+      if (!response.ok) throw new Error("Failed to save generation settings");
+      const settings = await response.json();
+      setAudienceDesc(settings.audienceDesc || "");
+      const profilesRes = await fetch("/api/audience-profiles");
+      const profiles = await profilesRes.json();
+      setAudienceProfiles(Array.isArray(profiles) ? profiles : []);
+      setSettingsSaved(true);
+      window.setTimeout(() => setSettingsSaved(false), 1800);
+    } catch (error) {
+      console.error("Failed to save generation settings:", error);
+    } finally {
+      setSettingsSaving(false);
+    }
+  };
+
+  const deleteAudienceHistory = async (id: string) => {
+    try {
+      const deletedProfile = audienceProfiles.find(profile => profile.id === id);
+      const response = await fetch(`/api/audience-profiles/${id}`, { method: "DELETE" });
+      if (!response.ok) throw new Error("Failed to delete audience profile");
+      setAudienceProfiles(previous => previous.filter(profile => profile.id !== id));
+      if (deletedProfile?.description === audienceDesc) setAudienceDesc("");
+    } catch (error) {
+      console.error("Failed to delete audience history:", error);
+    }
+  };
 
   // Load prompts from backend
   const loadPrompts = async (entry: AIEntryKey) => {
@@ -485,6 +550,7 @@ export function PromptTab({ language }: { language: "zh" | "en" }) {
 
   useEffect(() => {
     loadPrompts("smart-split");
+    loadGenerationSettings();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -656,6 +722,98 @@ export function PromptTab({ language }: { language: "zh" | "en" }) {
 
       {/* Right: Flat Prompt List Table */}
       <div className="flex-1 overflow-y-auto p-6">
+        <section className="mb-6 rounded-xl border border-purple-500/25 bg-gradient-to-br from-purple-500/10 via-white/[0.03] to-cyan-500/5 p-4">
+          <div className="mb-4 flex items-start justify-between gap-4">
+            <div>
+              <h2 className="flex items-center gap-2 text-sm font-bold text-white">
+                <Languages className="h-4 w-4 text-purple-300" />
+                {t("全局生成要求", "Global Generation Requirements")}
+              </h2>
+              <p className="mt-1 text-[11px] text-slate-400">
+                {t("统一追加到 Slice、Script、API Build 与 Codex Build 的最终 System Prompt。", "Appended to the final system prompt for Slice, Script, API Build, and Codex Build.")}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={saveGenerationSettings}
+              disabled={settingsSaving}
+              className="flex shrink-0 items-center gap-1.5 rounded-lg border border-purple-400/30 bg-purple-500/20 px-3 py-2 text-xs font-semibold text-purple-100 transition hover:bg-purple-500/30 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {settingsSaved ? <Check className="h-3.5 w-3.5" /> : <Save className="h-3.5 w-3.5" />}
+              {settingsSaving ? t("保存中...", "Saving...") : settingsSaved ? t("已保存", "Saved") : t("保存全局配置", "Save Global Settings")}
+            </button>
+          </div>
+
+          <div className="grid gap-4 xl:grid-cols-[220px_minmax(320px,1fr)_minmax(320px,1fr)]">
+            <div>
+              <label htmlFor="global-output-language" className="mb-1.5 block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                Output Language
+              </label>
+              <select
+                id="global-output-language"
+                value={outputLanguage}
+                onChange={event => setOutputLanguage(event.target.value as OutputLanguage)}
+                className="w-full rounded-lg border border-white/10 bg-[#11111b] px-3 py-2.5 text-sm text-slate-100 outline-none focus:border-purple-400"
+              >
+                <option value="zh-CN">简体中文</option>
+                <option value="zh-TW">繁體中文</option>
+                <option value="en">English</option>
+              </select>
+            </div>
+
+            <div>
+              <label htmlFor="global-audience-description" className="mb-1.5 flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                <Users className="h-3 w-3" /> Audience Description
+              </label>
+              <textarea
+                id="global-audience-description"
+                value={audienceDesc}
+                onChange={event => setAudienceDesc(event.target.value)}
+                placeholder={t("例如：马来西亚大学教育专业本科生，具备基础教学理论知识……", "Example: Malaysian university education students with foundational pedagogy knowledge...")}
+                className="min-h-24 w-full resize-y rounded-lg border border-white/10 bg-black/20 px-3 py-2.5 text-sm leading-relaxed text-slate-100 outline-none placeholder:text-slate-600 focus:border-purple-400"
+              />
+              {audienceProfiles.length > 0 && (
+                <div className="mt-2 max-h-28 space-y-1 overflow-y-auto pr-1">
+                  <div className="text-[9px] font-semibold uppercase tracking-wider text-slate-600">{t("历史描述", "History")}</div>
+                  {audienceProfiles.map(profile => (
+                    <div key={profile.id} className="group flex items-center gap-1 rounded-md border border-white/5 bg-white/[0.03] p-1">
+                      <button
+                        type="button"
+                        onClick={() => setAudienceDesc(profile.description)}
+                        className="min-w-0 flex-1 truncate rounded px-2 py-1 text-left text-[11px] text-slate-300 hover:bg-white/5 hover:text-white"
+                        title={profile.description}
+                      >
+                        {profile.description}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (window.confirm(t("删除这条 Audience 历史描述？", "Delete this audience history description?"))) {
+                            deleteAudienceHistory(profile.id);
+                          }
+                        }}
+                        className="rounded p-1 text-slate-600 opacity-0 transition hover:bg-red-500/10 hover:text-red-400 group-hover:opacity-100"
+                        aria-label={t("删除历史描述", "Delete history description")}
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div>
+              <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                {t("最终追加区块预览", "Appended Block Preview")}
+              </div>
+              <pre className="min-h-24 whitespace-pre-wrap rounded-lg border border-cyan-500/15 bg-black/30 p-3 text-[10px] leading-relaxed text-cyan-100/80">
+                {buildGenerationContextBlock({ outputLanguage, audienceDesc })}
+              </pre>
+            </div>
+          </div>
+        </section>
+
         {/* Build App 组子 tab：API / Codex CLI */}
         {isBuildGroup && (
           <div className="flex items-center gap-1 mb-4 pb-3 border-b border-white/5">

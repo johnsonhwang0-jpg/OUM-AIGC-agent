@@ -5,6 +5,7 @@ import dotenv from "dotenv";
 import { createServer as createViteServer } from "vite";
 import { extractCompleteJsonContent, streamChatCompletion } from "./ai-stream.js";
 import { applyPromptTemplate } from "./prompt-template.js";
+import { appendGenerationContext } from "./generation-context.js";
 import {
   createProject,
   updateProject,
@@ -48,7 +49,11 @@ import {
   upsertCodexConfig,
   deleteCodexConfig,
   getLatestJobsForProjects,
-  recoverStaleJobs
+  recoverStaleJobs,
+  getGlobalGenerationSettings,
+  getAudienceProfiles,
+  saveGlobalGenerationSettings,
+  deleteAudienceProfile,
 } from "./database.js";
 import { projectWriteLock } from "./middleware/projectLock.js";
 import {
@@ -68,6 +73,14 @@ const SERVER_VERSION = "v1.2.1-stage-serial";
 dotenv.config();
 
 const app = express();
+
+async function withGlobalGenerationContext(baseSystemPrompt: string): Promise<string> {
+  const settings = await getGlobalGenerationSettings();
+  return appendGenerationContext(baseSystemPrompt, {
+    outputLanguage: settings.outputLanguage,
+    audienceDesc: settings.audienceDesc,
+  });
+}
 const PORT = process.env.PORT ? parseInt(process.env.PORT) : 8080;
 
 // Body parsing configurations
@@ -1105,7 +1118,7 @@ designRationale 	 描述2-3个综合应用场景，说明完整的问题场景
     const promptMessage = `请为以下书籍进行教学切片，书籍名称："${title}"。\n\n${directoryText}\n\n请严格按照上述目录结构进行切片，只使用我提供的书名和目录信息，不要使用你训练数据中的任何其他课本内容。\n\n⚠️ 关于 coveredChapters 字段的特别提醒：\n1. 目录采用手风琴层级结构，例如 Topic 3 下面可能有 3.1、3.2、3.3...3.7，但可能没有 3.8 或 3.9。你在填写 coveredChapters 时，必须先确认目录中实际存在哪些章节编号，只能使用目录中真实存在的章节！\n2. 注意多层级编号的区别：如果 3.1 下面有子章节 3.1.1、3.1.2...3.1.5，你想覆盖这些子章节时，coveredChapters 必须写成 "3.1.1-3.1.5"，绝对不能写成 "3.1-3.5"（这表示的是 3.1、3.2、3.3、3.4、3.5 五个同级章节）！\n3. 填写前请先确认你要覆盖的章节在目录中的完整编号，然后把完整编号写进 coveredChapters。`;
 
     // Use custom prompts if provided, otherwise use hardcoded defaults
-    const finalSystemInstruction = systemPrompt || systemInstruction;
+    const finalSystemInstruction = await withGlobalGenerationContext(systemPrompt || systemInstruction);
     
     let finalPromptMessage: string;
     if (userPromptTemplate) {
@@ -1584,7 +1597,7 @@ ${(extractedContent || "General academic curriculum rules relative to " + chapte
 请确保它不是题库，而是一个学生可以通过观察、干预、验证、修正来完成的互动模拟器。`;
 
     // Use custom prompts if provided, otherwise use hardcoded defaults
-    const finalSystemInstruction = systemPrompt || systemInstruction;
+    const finalSystemInstruction = await withGlobalGenerationContext(systemPrompt || systemInstruction);
 
     let finalPromptText: string;
     if (userPromptTemplate) {
@@ -1642,7 +1655,7 @@ app.post("/api/generate-app-code", async (req, res) => {
 
 ${scriptMarkdown}`;
 
-    const systemInstruction = systemPrompt || defaultSystemInstruction;
+    const systemInstruction = await withGlobalGenerationContext(systemPrompt || defaultSystemInstruction);
     const promptText = userPromptTemplate
       ? applyPromptTemplate(userPromptTemplate, {
           scriptMarkdown,
@@ -1734,7 +1747,7 @@ DELIVERABLE: Write the complete HTML game to output/index.html. Do not output HT
         console.warn("⚠️ [codex-build/start] DB fallback read failed:", e);
       }
     }
-    const systemInstruction = finalSystemPrompt || defaultSystemInstruction;
+    const systemInstruction = await withGlobalGenerationContext(finalSystemPrompt || defaultSystemInstruction);
     const promptText = finalUserPromptTemplate
       ? applyPromptTemplate(finalUserPromptTemplate, {
           scriptMarkdown,
@@ -1747,8 +1760,8 @@ DELIVERABLE: Write the complete HTML game to output/index.html. Do not output HT
     res.json({
       runId, sandbox, timeoutSeconds, status: "queued",
       // 返回实际使用的 prompt 摘要供前端 Debug 面板显示
-      systemPromptUsed: systemInstruction.slice(0, 500),
-      promptTextUsed: promptText.slice(0, 1000),
+      systemPromptUsed: systemInstruction,
+      promptTextUsed: promptText,
     });
   } catch (error: any) {
     console.error("Error starting codex build:", error);
@@ -2875,6 +2888,43 @@ function getMockScript(chapterTitle: string, gameType: string) {
 // Handle Vite dev server vs production static asset serving
 async function startServer() {
   // Register API routes BEFORE Vite middleware so /api/* requests are handled by Express
+  app.get("/api/generation-settings", async (_req, res) => {
+    try {
+      res.json(await getGlobalGenerationSettings());
+    } catch (error: any) {
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  app.put("/api/generation-settings", async (req, res) => {
+    try {
+      const { outputLanguage, audienceDesc } = req.body;
+      if (!["zh-CN", "zh-TW", "en"].includes(outputLanguage)) {
+        return res.status(400).json({ error: "Invalid outputLanguage" });
+      }
+      res.json(await saveGlobalGenerationSettings({ outputLanguage, audienceDesc }));
+    } catch (error: any) {
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  app.get("/api/audience-profiles", async (_req, res) => {
+    try {
+      res.json(await getAudienceProfiles());
+    } catch (error: any) {
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  app.delete("/api/audience-profiles/:id", async (req, res) => {
+    try {
+      await deleteAudienceProfile(req.params.id);
+      res.json({ success: true });
+    } catch (error: any) {
+      res.status(500).json({ error: error.message });
+    }
+  });
+
   // Prompt Template API routes
   app.get("/api/prompt-templates", async (req, res) => {
     try {

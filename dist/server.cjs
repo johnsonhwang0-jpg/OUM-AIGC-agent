@@ -28,6 +28,50 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
   mod
 ));
 
+// generation-context.ts
+function normalizeAudienceDescription(description) {
+  return description.trim().replace(/\s+/g, " ").toLocaleLowerCase();
+}
+function buildGenerationContextBlock(settings) {
+  const audience = settings.audienceDesc.trim();
+  if (settings.outputLanguage === "en") {
+    return [
+      "[Global Generation Requirements]",
+      "1. All learner-facing content must use English.",
+      audience ? `2. Target audience: ${audience}` : null,
+      audience ? "3. Adapt difficulty, wording, examples, roles, and interaction complexity to this target audience." : null,
+      "If any language or audience requirement in the base prompt conflicts with this block, this block takes precedence."
+    ].filter(Boolean).join("\n");
+  }
+  if (settings.outputLanguage === "zh-TW") {
+    return [
+      "\u3010\u5168\u57DF\u751F\u6210\u8981\u6C42\u3011",
+      "1. \u6240\u6709\u9762\u5411\u4F7F\u7528\u8005\u7684\u5167\u5BB9\u5FC5\u9808\u4F7F\u7528\u7E41\u9AD4\u4E2D\u6587\u3002",
+      audience ? `2. \u76EE\u6A19\u5B78\u7FD2\u8005\uFF1A${audience}` : null,
+      audience ? "3. \u5167\u5BB9\u96E3\u5EA6\u3001\u8868\u9054\u65B9\u5F0F\u3001\u6848\u4F8B\u3001\u89D2\u8272\u8A2D\u5B9A\u548C\u4E92\u52D5\u8907\u96DC\u5EA6\u5FC5\u9808\u9069\u5408\u8A72\u76EE\u6A19\u5B78\u7FD2\u8005\u3002" : null,
+      "\u82E5 Prompt \u4E3B\u9AD4\u4E2D\u7684\u8A9E\u8A00\u6216\u53D7\u773E\u8981\u6C42\u8207\u672C\u5340\u584A\u885D\u7A81\uFF0C\u4EE5\u672C\u5340\u584A\u70BA\u6E96\u3002"
+    ].filter(Boolean).join("\n");
+  }
+  return [
+    "\u3010\u5168\u5C40\u751F\u6210\u8981\u6C42\u3011",
+    "1. \u6240\u6709\u9762\u5411\u7528\u6237\u7684\u5185\u5BB9\u5FC5\u987B\u4F7F\u7528\u7B80\u4F53\u4E2D\u6587\u3002",
+    audience ? `2. \u76EE\u6807\u5B66\u4E60\u8005\uFF1A${audience}` : null,
+    audience ? "3. \u5185\u5BB9\u96BE\u5EA6\u3001\u8868\u8FBE\u65B9\u5F0F\u3001\u6848\u4F8B\u3001\u89D2\u8272\u8BBE\u5B9A\u548C\u4E92\u52A8\u590D\u6742\u5EA6\u5FC5\u987B\u9002\u5E94\u8BE5\u76EE\u6807\u5B66\u4E60\u8005\u3002" : null,
+    "\u82E5 Prompt \u4E3B\u4F53\u4E2D\u7684\u8BED\u8A00\u6216\u53D7\u4F17\u8981\u6C42\u4E0E\u672C\u533A\u5757\u51B2\u7A81\uFF0C\u4EE5\u672C\u533A\u5757\u4E3A\u51C6\u3002"
+  ].filter(Boolean).join("\n");
+}
+function appendGenerationContext(basePrompt, settings) {
+  const base = basePrompt.trim();
+  const block = buildGenerationContextBlock(settings);
+  return base ? `${base}
+
+${block}` : block;
+}
+var init_generation_context = __esm({
+  "generation-context.ts"() {
+  }
+});
+
 // database.ts
 var database_exports = {};
 __export(database_exports, {
@@ -40,6 +84,7 @@ __export(database_exports, {
   createPromptTemplate: () => createPromptTemplate,
   createPromptVersion: () => createPromptVersion,
   deleteApiKey: () => deleteApiKey,
+  deleteAudienceProfile: () => deleteAudienceProfile,
   deleteCodexConfig: () => deleteCodexConfig,
   deleteModelConfig: () => deleteModelConfig,
   deleteProject: () => deleteProject,
@@ -52,6 +97,7 @@ __export(database_exports, {
   getAllPromptTemplates: () => getAllPromptTemplates,
   getAllVersionNotes: () => getAllVersionNotes,
   getApiKeyById: () => getApiKeyById,
+  getAudienceProfiles: () => getAudienceProfiles,
   getAutomationJob: () => getAutomationJob,
   getAutomationTask: () => getAutomationTask,
   getAutomationTasksByJob: () => getAutomationTasksByJob,
@@ -59,6 +105,7 @@ __export(database_exports, {
   getDatabase: () => getDatabase,
   getExtractedContents: () => getExtractedContents,
   getGeneratedAppCode: () => getGeneratedAppCode,
+  getGlobalGenerationSettings: () => getGlobalGenerationSettings,
   getLatestAutomationJob: () => getLatestAutomationJob,
   getLatestJobsForProjects: () => getLatestJobsForProjects,
   getModelConfig: () => getModelConfig,
@@ -71,6 +118,7 @@ __export(database_exports, {
   recoverStaleJobs: () => recoverStaleJobs,
   saveExtractedContent: () => saveExtractedContent,
   saveGeneratedAppCode: () => saveGeneratedAppCode,
+  saveGlobalGenerationSettings: () => saveGlobalGenerationSettings,
   saveModuleScript: () => saveModuleScript,
   setVersionNote: () => setVersionNote,
   updateApiKey: () => updateApiKey,
@@ -254,6 +302,24 @@ async function initDatabase() {
   `);
   database.run(`CREATE INDEX IF NOT EXISTS idx_model_configs_prompt ON model_configs(promptTemplateId)`);
   database.run(`
+    CREATE TABLE IF NOT EXISTS audience_profiles (
+      id TEXT PRIMARY KEY,
+      description TEXT NOT NULL,
+      normalizedDescription TEXT NOT NULL UNIQUE,
+      createdAt TEXT NOT NULL,
+      lastUsedAt TEXT NOT NULL
+    )
+  `);
+  database.run(`
+    CREATE TABLE IF NOT EXISTS global_generation_settings (
+      id TEXT PRIMARY KEY,
+      outputLanguage TEXT NOT NULL DEFAULT 'zh-CN',
+      audienceProfileId TEXT,
+      updatedAt TEXT NOT NULL,
+      FOREIGN KEY (audienceProfileId) REFERENCES audience_profiles(id) ON DELETE SET NULL
+    )
+  `);
+  database.run(`
     CREATE TABLE IF NOT EXISTS api_keys (
       id TEXT PRIMARY KEY,
       provider TEXT NOT NULL,
@@ -350,6 +416,27 @@ async function initDatabase() {
   if (currentVersion < 6) {
     safeAlter(database, `ALTER TABLE projects ADD COLUMN sourceType TEXT DEFAULT 'pdf'`, "projects.sourceType");
     setSchemaVersion(database, 6);
+  }
+  if (currentVersion < 7) {
+    database.run(`
+      CREATE TABLE IF NOT EXISTS audience_profiles (
+        id TEXT PRIMARY KEY,
+        description TEXT NOT NULL,
+        normalizedDescription TEXT NOT NULL UNIQUE,
+        createdAt TEXT NOT NULL,
+        lastUsedAt TEXT NOT NULL
+      )
+    `);
+    database.run(`
+      CREATE TABLE IF NOT EXISTS global_generation_settings (
+        id TEXT PRIMARY KEY,
+        outputLanguage TEXT NOT NULL DEFAULT 'zh-CN',
+        audienceProfileId TEXT,
+        updatedAt TEXT NOT NULL,
+        FOREIGN KEY (audienceProfileId) REFERENCES audience_profiles(id) ON DELETE SET NULL
+      )
+    `);
+    setSchemaVersion(database, 7);
   }
   saveDatabase(database);
   return database;
@@ -672,6 +759,81 @@ async function getProjectCountStats(projectIds) {
     }
   }
   return result;
+}
+async function getGlobalGenerationSettings() {
+  const database = await getDatabase();
+  const result = database.exec(`
+    SELECT s.outputLanguage, s.audienceProfileId, p.description, s.updatedAt
+    FROM global_generation_settings s
+    LEFT JOIN audience_profiles p ON p.id = s.audienceProfileId
+    WHERE s.id = 'global'
+  `);
+  if (result.length === 0 || result[0].values.length === 0) {
+    return { outputLanguage: "zh-CN", audienceProfileId: null, audienceDesc: "", updatedAt: null };
+  }
+  const row = result[0].values[0];
+  const language = row[0] === "zh-TW" || row[0] === "en" ? row[0] : "zh-CN";
+  return {
+    outputLanguage: language,
+    audienceProfileId: row[1] || null,
+    audienceDesc: row[2] || "",
+    updatedAt: row[3] || null
+  };
+}
+async function getAudienceProfiles() {
+  const database = await getDatabase();
+  const result = database.exec(`
+    SELECT id, description, createdAt, lastUsedAt
+    FROM audience_profiles
+    ORDER BY lastUsedAt DESC, createdAt DESC
+  `);
+  if (result.length === 0) return [];
+  return result[0].values.map((row) => ({
+    id: row[0],
+    description: row[1],
+    createdAt: row[2],
+    lastUsedAt: row[3]
+  }));
+}
+async function saveGlobalGenerationSettings(data) {
+  const database = await getDatabase();
+  const outputLanguage = data.outputLanguage === "zh-TW" || data.outputLanguage === "en" ? data.outputLanguage : "zh-CN";
+  const description = (data.audienceDesc || "").trim();
+  const now = (/* @__PURE__ */ new Date()).toISOString();
+  let audienceProfileId = null;
+  if (description) {
+    const normalized = normalizeAudienceDescription(description);
+    const existing = database.exec(
+      `SELECT id FROM audience_profiles WHERE normalizedDescription = ?`,
+      [normalized]
+    );
+    if (existing.length > 0 && existing[0].values.length > 0) {
+      audienceProfileId = existing[0].values[0][0];
+      database.run(
+        `UPDATE audience_profiles SET description = ?, lastUsedAt = ? WHERE id = ?`,
+        [description, now, audienceProfileId]
+      );
+    } else {
+      audienceProfileId = `aud-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
+      database.run(
+        `INSERT INTO audience_profiles (id, description, normalizedDescription, createdAt, lastUsedAt) VALUES (?, ?, ?, ?, ?)`,
+        [audienceProfileId, description, normalized, now, now]
+      );
+    }
+  }
+  database.run(
+    `INSERT OR REPLACE INTO global_generation_settings (id, outputLanguage, audienceProfileId, updatedAt) VALUES ('global', ?, ?, ?)`,
+    [outputLanguage, audienceProfileId, now]
+  );
+  saveDatabase(database);
+  return { outputLanguage, audienceProfileId, audienceDesc: description, updatedAt: now };
+}
+async function deleteAudienceProfile(id) {
+  const database = await getDatabase();
+  database.run(`UPDATE global_generation_settings SET audienceProfileId = NULL WHERE audienceProfileId = ?`, [id]);
+  database.run(`DELETE FROM audience_profiles WHERE id = ?`, [id]);
+  saveDatabase(database);
+  return true;
 }
 async function getAllPromptTemplates(aiEntry) {
   const database = await getDatabase();
@@ -1331,10 +1493,11 @@ var init_database = __esm({
     import_sql = __toESM(require("sql.js"), 1);
     import_fs = __toESM(require("fs"), 1);
     import_path = __toESM(require("path"), 1);
+    init_generation_context();
     db = null;
     DB_PATH = import_path.default.join(process.cwd(), "booktogame.db");
     DB_BACKUP_DIR = import_path.default.join(process.cwd(), ".db-backups");
-    CURRENT_SCHEMA_VERSION = 6;
+    CURRENT_SCHEMA_VERSION = 7;
     CODEX_CONFIG_ID = "codex-default";
   }
 });
@@ -1449,6 +1612,7 @@ function applyPromptTemplate(template, variables) {
 }
 
 // server.ts
+init_generation_context();
 init_database();
 
 // middleware/projectLock.ts
@@ -2448,6 +2612,13 @@ async function getJobSnapshot(jobId) {
 var SERVER_VERSION = "v1.2.1-stage-serial";
 import_dotenv.default.config();
 var app = (0, import_express.default)();
+async function withGlobalGenerationContext(baseSystemPrompt) {
+  const settings = await getGlobalGenerationSettings();
+  return appendGenerationContext(baseSystemPrompt, {
+    outputLanguage: settings.outputLanguage,
+    audienceDesc: settings.audienceDesc
+  });
+}
 var PORT = process.env.PORT ? parseInt(process.env.PORT) : 8080;
 app.use(import_express.default.json({ limit: "50mb" }));
 app.use(import_express.default.urlencoded({ extended: true, limit: "50mb" }));
@@ -3190,7 +3361,7 @@ ${directoryText}
 1. \u76EE\u5F55\u91C7\u7528\u624B\u98CE\u7434\u5C42\u7EA7\u7ED3\u6784\uFF0C\u4F8B\u5982 Topic 3 \u4E0B\u9762\u53EF\u80FD\u6709 3.1\u30013.2\u30013.3...3.7\uFF0C\u4F46\u53EF\u80FD\u6CA1\u6709 3.8 \u6216 3.9\u3002\u4F60\u5728\u586B\u5199 coveredChapters \u65F6\uFF0C\u5FC5\u987B\u5148\u786E\u8BA4\u76EE\u5F55\u4E2D\u5B9E\u9645\u5B58\u5728\u54EA\u4E9B\u7AE0\u8282\u7F16\u53F7\uFF0C\u53EA\u80FD\u4F7F\u7528\u76EE\u5F55\u4E2D\u771F\u5B9E\u5B58\u5728\u7684\u7AE0\u8282\uFF01
 2. \u6CE8\u610F\u591A\u5C42\u7EA7\u7F16\u53F7\u7684\u533A\u522B\uFF1A\u5982\u679C 3.1 \u4E0B\u9762\u6709\u5B50\u7AE0\u8282 3.1.1\u30013.1.2...3.1.5\uFF0C\u4F60\u60F3\u8986\u76D6\u8FD9\u4E9B\u5B50\u7AE0\u8282\u65F6\uFF0CcoveredChapters \u5FC5\u987B\u5199\u6210 "3.1.1-3.1.5"\uFF0C\u7EDD\u5BF9\u4E0D\u80FD\u5199\u6210 "3.1-3.5"\uFF08\u8FD9\u8868\u793A\u7684\u662F 3.1\u30013.2\u30013.3\u30013.4\u30013.5 \u4E94\u4E2A\u540C\u7EA7\u7AE0\u8282\uFF09\uFF01
 3. \u586B\u5199\u524D\u8BF7\u5148\u786E\u8BA4\u4F60\u8981\u8986\u76D6\u7684\u7AE0\u8282\u5728\u76EE\u5F55\u4E2D\u7684\u5B8C\u6574\u7F16\u53F7\uFF0C\u7136\u540E\u628A\u5B8C\u6574\u7F16\u53F7\u5199\u8FDB coveredChapters\u3002`;
-    const finalSystemInstruction = systemPrompt || systemInstruction;
+    const finalSystemInstruction = await withGlobalGenerationContext(systemPrompt || systemInstruction);
     let finalPromptMessage;
     if (userPromptTemplate) {
       finalPromptMessage = applyPromptTemplate(userPromptTemplate, {
@@ -3595,7 +3766,7 @@ ${(extractedContent || "General academic curriculum rules relative to " + chapte
 - \u5176\u4ED6\u9700\u8981\u6CE8\u610F\u7684\u4E8B\u9879
 
 \u8BF7\u786E\u4FDD\u5B83\u4E0D\u662F\u9898\u5E93\uFF0C\u800C\u662F\u4E00\u4E2A\u5B66\u751F\u53EF\u4EE5\u901A\u8FC7\u89C2\u5BDF\u3001\u5E72\u9884\u3001\u9A8C\u8BC1\u3001\u4FEE\u6B63\u6765\u5B8C\u6210\u7684\u4E92\u52A8\u6A21\u62DF\u5668\u3002`;
-    const finalSystemInstruction = systemPrompt || systemInstruction;
+    const finalSystemInstruction = await withGlobalGenerationContext(systemPrompt || systemInstruction);
     let finalPromptText;
     if (userPromptTemplate) {
       finalPromptText = applyPromptTemplate(userPromptTemplate, {
@@ -3643,7 +3814,7 @@ app.post("/api/generate-app-code", async (req, res) => {
 \u4EE5\u4E0B\u662F\u8BE5\u7AE0\u8282\u7684\u4E92\u52A8\u811A\u672C\u5185\u5BB9\uFF0C\u8BF7\u6839\u636E\u811A\u672C\u4E2D\u7684\u573A\u666F\u3001\u89D2\u8272\u3001\u4EA4\u4E92\u6D41\u7A0B\u3001\u53CD\u9988\u89C4\u5219\u7B49\u6765\u5B9E\u73B0HTML\u573A\u666F\u6A21\u62DF\u6E38\u620F\uFF1A
 
 ${scriptMarkdown}`;
-    const systemInstruction = systemPrompt || defaultSystemInstruction;
+    const systemInstruction = await withGlobalGenerationContext(systemPrompt || defaultSystemInstruction);
     const promptText = userPromptTemplate ? applyPromptTemplate(userPromptTemplate, {
       scriptMarkdown,
       bookTitle: bookTitle || "",
@@ -3718,7 +3889,7 @@ DELIVERABLE: Write the complete HTML game to output/index.html. Do not output HT
         console.warn("\u26A0\uFE0F [codex-build/start] DB fallback read failed:", e);
       }
     }
-    const systemInstruction = finalSystemPrompt || defaultSystemInstruction;
+    const systemInstruction = await withGlobalGenerationContext(finalSystemPrompt || defaultSystemInstruction);
     const promptText = finalUserPromptTemplate ? applyPromptTemplate(finalUserPromptTemplate, {
       scriptMarkdown,
       bookTitle: bookTitle || "",
@@ -3731,8 +3902,8 @@ DELIVERABLE: Write the complete HTML game to output/index.html. Do not output HT
       timeoutSeconds,
       status: "queued",
       // 返回实际使用的 prompt 摘要供前端 Debug 面板显示
-      systemPromptUsed: systemInstruction.slice(0, 500),
-      promptTextUsed: promptText.slice(0, 1e3)
+      systemPromptUsed: systemInstruction,
+      promptTextUsed: promptText
     });
   } catch (error) {
     console.error("Error starting codex build:", error);
@@ -4532,6 +4703,39 @@ function getMockBlueprint(title) {
   };
 }
 async function startServer() {
+  app.get("/api/generation-settings", async (_req, res) => {
+    try {
+      res.json(await getGlobalGenerationSettings());
+    } catch (error) {
+      res.status(500).json({ error: error.message });
+    }
+  });
+  app.put("/api/generation-settings", async (req, res) => {
+    try {
+      const { outputLanguage, audienceDesc } = req.body;
+      if (!["zh-CN", "zh-TW", "en"].includes(outputLanguage)) {
+        return res.status(400).json({ error: "Invalid outputLanguage" });
+      }
+      res.json(await saveGlobalGenerationSettings({ outputLanguage, audienceDesc }));
+    } catch (error) {
+      res.status(500).json({ error: error.message });
+    }
+  });
+  app.get("/api/audience-profiles", async (_req, res) => {
+    try {
+      res.json(await getAudienceProfiles());
+    } catch (error) {
+      res.status(500).json({ error: error.message });
+    }
+  });
+  app.delete("/api/audience-profiles/:id", async (req, res) => {
+    try {
+      await deleteAudienceProfile(req.params.id);
+      res.json({ success: true });
+    } catch (error) {
+      res.status(500).json({ error: error.message });
+    }
+  });
   app.get("/api/prompt-templates", async (req, res) => {
     try {
       const aiEntry = req.query.aiEntry;

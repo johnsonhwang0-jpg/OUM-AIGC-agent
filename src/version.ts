@@ -12,7 +12,7 @@
 // 由 vite.config.ts 的 define 注入；tsc --noEmit 时声明可见
 declare const __BUILD_TIME__: string | undefined;
 
-export const APP_VERSION = "1.3.7";
+export const APP_VERSION = "1.3.8";
 // 构建时自动注入；兜底用于非 Vite 环境（如纯 tsc）
 export const VERSION_UPDATED_AT =
   typeof __BUILD_TIME__ !== "undefined"
@@ -36,6 +36,16 @@ export interface VersionEntry {
  * 版本历史（最新在前）
  */
 export const VERSION_HISTORY: VersionEntry[] = [
+  {
+    version: "1.3.8",
+    updatedAt: "",
+    gitCommit: "",
+    changes: [
+      "Prompt Management 新增全局生成要求：Output Language 支持简体中文、繁体中文、英文，Audience Description 支持自由输入。",
+      "Audience Description 自动保存历史、按规范化文本去重并按最近使用排序，可从历史复用或删除。",
+      "全局生成要求统一追加到 Smart Split、Script、API Build 与 Codex Build 的最终 System Prompt，并明确覆盖 Prompt 主体中的冲突要求。",
+    ],
+  },
   {
     version: "1.3.7",
     updatedAt: "2026-07-02 12:52:20 +0800",

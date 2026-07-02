@@ -1,13 +1,14 @@
 import initSqlJs, { Database } from "sql.js";
 import fs from "fs";
 import path from "path";
+import { normalizeAudienceDescription } from "./generation-context.js";
 
 let db: Database | null = null;
 const DB_PATH = path.join(process.cwd(), "booktogame.db");
 const DB_BACKUP_DIR = path.join(process.cwd(), ".db-backups");
 
 // 数据库 schema 版本号，每次修改 schema 时递增
-const CURRENT_SCHEMA_VERSION = 6;
+const CURRENT_SCHEMA_VERSION = 7;
 
 /**
  * 在修改数据库 schema 前创建备份
@@ -152,6 +153,22 @@ export interface ModelConfig {
   isActive: boolean;
   createdAt: string;
   updatedAt: string;
+}
+
+export type OutputLanguage = "zh-CN" | "zh-TW" | "en";
+
+export interface AudienceProfile {
+  id: string;
+  description: string;
+  createdAt: string;
+  lastUsedAt: string;
+}
+
+export interface GlobalGenerationSettings {
+  outputLanguage: OutputLanguage;
+  audienceProfileId: string | null;
+  audienceDesc: string;
+  updatedAt: string | null;
 }
 
 // ==================== API Key（provider 级别）====================
@@ -366,6 +383,26 @@ async function initDatabase(): Promise<Database> {
 
   database.run(`CREATE INDEX IF NOT EXISTS idx_model_configs_prompt ON model_configs(promptTemplateId)`);
 
+  database.run(`
+    CREATE TABLE IF NOT EXISTS audience_profiles (
+      id TEXT PRIMARY KEY,
+      description TEXT NOT NULL,
+      normalizedDescription TEXT NOT NULL UNIQUE,
+      createdAt TEXT NOT NULL,
+      lastUsedAt TEXT NOT NULL
+    )
+  `);
+
+  database.run(`
+    CREATE TABLE IF NOT EXISTS global_generation_settings (
+      id TEXT PRIMARY KEY,
+      outputLanguage TEXT NOT NULL DEFAULT 'zh-CN',
+      audienceProfileId TEXT,
+      updatedAt TEXT NOT NULL,
+      FOREIGN KEY (audienceProfileId) REFERENCES audience_profiles(id) ON DELETE SET NULL
+    )
+  `);
+
   // API Key 表（provider 级别，阶段 1 新增）
   // 表结构已在阶段 1 稳定，不再 DROP，避免清空用户已配置的密钥
   database.run(`
@@ -495,6 +532,29 @@ async function initDatabase(): Promise<Database> {
   if (currentVersion < 6) {
     safeAlter(database, `ALTER TABLE projects ADD COLUMN sourceType TEXT DEFAULT 'pdf'`, "projects.sourceType");
     setSchemaVersion(database, 6);
+  }
+
+  // v6 → v7: 全局输出语言与可复用 Audience Description 历史
+  if (currentVersion < 7) {
+    database.run(`
+      CREATE TABLE IF NOT EXISTS audience_profiles (
+        id TEXT PRIMARY KEY,
+        description TEXT NOT NULL,
+        normalizedDescription TEXT NOT NULL UNIQUE,
+        createdAt TEXT NOT NULL,
+        lastUsedAt TEXT NOT NULL
+      )
+    `);
+    database.run(`
+      CREATE TABLE IF NOT EXISTS global_generation_settings (
+        id TEXT PRIMARY KEY,
+        outputLanguage TEXT NOT NULL DEFAULT 'zh-CN',
+        audienceProfileId TEXT,
+        updatedAt TEXT NOT NULL,
+        FOREIGN KEY (audienceProfileId) REFERENCES audience_profiles(id) ON DELETE SET NULL
+      )
+    `);
+    setSchemaVersion(database, 7);
   }
 
   saveDatabase(database);
@@ -889,6 +949,94 @@ export async function getProjectCountStats(projectIds: string[]): Promise<Record
 }
 
 // Prompt Template functions
+export async function getGlobalGenerationSettings(): Promise<GlobalGenerationSettings> {
+  const database = await getDatabase();
+  const result = database.exec(`
+    SELECT s.outputLanguage, s.audienceProfileId, p.description, s.updatedAt
+    FROM global_generation_settings s
+    LEFT JOIN audience_profiles p ON p.id = s.audienceProfileId
+    WHERE s.id = 'global'
+  `);
+
+  if (result.length === 0 || result[0].values.length === 0) {
+    return { outputLanguage: "zh-CN", audienceProfileId: null, audienceDesc: "", updatedAt: null };
+  }
+
+  const row = result[0].values[0];
+  const language = row[0] === "zh-TW" || row[0] === "en" ? row[0] : "zh-CN";
+  return {
+    outputLanguage: language,
+    audienceProfileId: (row[1] as string | null) || null,
+    audienceDesc: (row[2] as string | null) || "",
+    updatedAt: (row[3] as string | null) || null,
+  };
+}
+
+export async function getAudienceProfiles(): Promise<AudienceProfile[]> {
+  const database = await getDatabase();
+  const result = database.exec(`
+    SELECT id, description, createdAt, lastUsedAt
+    FROM audience_profiles
+    ORDER BY lastUsedAt DESC, createdAt DESC
+  `);
+  if (result.length === 0) return [];
+  return result[0].values.map(row => ({
+    id: row[0] as string,
+    description: row[1] as string,
+    createdAt: row[2] as string,
+    lastUsedAt: row[3] as string,
+  }));
+}
+
+export async function saveGlobalGenerationSettings(data: {
+  outputLanguage: OutputLanguage;
+  audienceDesc?: string;
+}): Promise<GlobalGenerationSettings> {
+  const database = await getDatabase();
+  const outputLanguage: OutputLanguage = data.outputLanguage === "zh-TW" || data.outputLanguage === "en"
+    ? data.outputLanguage
+    : "zh-CN";
+  const description = (data.audienceDesc || "").trim();
+  const now = new Date().toISOString();
+  let audienceProfileId: string | null = null;
+
+  if (description) {
+    const normalized = normalizeAudienceDescription(description);
+    const existing = database.exec(
+      `SELECT id FROM audience_profiles WHERE normalizedDescription = ?`,
+      [normalized],
+    );
+    if (existing.length > 0 && existing[0].values.length > 0) {
+      audienceProfileId = existing[0].values[0][0] as string;
+      database.run(
+        `UPDATE audience_profiles SET description = ?, lastUsedAt = ? WHERE id = ?`,
+        [description, now, audienceProfileId],
+      );
+    } else {
+      audienceProfileId = `aud-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
+      database.run(
+        `INSERT INTO audience_profiles (id, description, normalizedDescription, createdAt, lastUsedAt) VALUES (?, ?, ?, ?, ?)`,
+        [audienceProfileId, description, normalized, now, now],
+      );
+    }
+  }
+
+  database.run(
+    `INSERT OR REPLACE INTO global_generation_settings (id, outputLanguage, audienceProfileId, updatedAt) VALUES ('global', ?, ?, ?)`,
+    [outputLanguage, audienceProfileId, now],
+  );
+  saveDatabase(database);
+  return { outputLanguage, audienceProfileId, audienceDesc: description, updatedAt: now };
+}
+
+export async function deleteAudienceProfile(id: string): Promise<boolean> {
+  const database = await getDatabase();
+  database.run(`UPDATE global_generation_settings SET audienceProfileId = NULL WHERE audienceProfileId = ?`, [id]);
+  database.run(`DELETE FROM audience_profiles WHERE id = ?`, [id]);
+  saveDatabase(database);
+  return true;
+}
+
 export async function getAllPromptTemplates(aiEntry?: string): Promise<PromptTemplate[]> {
   const database = await getDatabase();
   const query = aiEntry
