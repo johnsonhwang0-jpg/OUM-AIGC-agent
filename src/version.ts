@@ -48,9 +48,9 @@ export interface VersionEntry {
 export const VERSION_HISTORY: VersionEntry[] = [
   {
     version: "1.3.11",
-    updatedAt: "",
-    gitCommit: "",
-    note: "",
+    updatedAt: "2026-07-03 13:31:30",
+    gitCommit: "2d5cfc3",
+    note: "feat: unify AI config drawer UX across slice/script/build nodes",
     changes: [
       "统一三个 AI 节点的 setting 入口位置到按钮右侧：Slice 两处（首次切片、重新切片）的 Setting 齿轮从左侧移到 AI 按钮右侧，与 Script/Build 节点保持一致。",
       "ApiDebugDrawer 新增全局生成上下文（Global Generation Context）只读显示区块，通过 buildGenerationContextBlock 拼出实际注入 System Prompt 的文本；Slice 节点显示跳过 audience 的小字说明。",
