@@ -23,7 +23,7 @@ import {
   getTasksForSlice,
   saveExtractedContent,
   saveModuleScript,
-  saveGeneratedAppCode,
+  saveGeneratedAppCodeVersion,
   type AutomationJob,
   type AutomationTask,
   type AutomationTaskStage,
@@ -575,7 +575,13 @@ async function runSliceAppCode(
     const code = result.code || "";
     if (!code) throw new Error("AI 未返回 HTML 代码");
 
-    await saveGeneratedAppCode(projectId, slice.id, code);
+    // 自动模式：构造版本名（切片名_模型名_时间），model 从 result 取（若 generate-app-code 返回）
+    const autoModel = typeof result.model === "string" ? result.model : "auto";
+    const safeSliceTitle = (slice.title || slice.id).replace(/[\\/:*?"<>|]/g, "").slice(0, 30);
+    const safeModel = (autoModel || "auto").replace(/[\\/:*?"<>|]/g, "").slice(0, 30);
+    const ts = new Date().toLocaleString("zh-CN", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }).replace(/[\/\s:]/g, "");
+    const autoVersionName = `${safeSliceTitle}_${safeModel}_${ts}`;
+    await saveGeneratedAppCodeVersion(projectId, slice.id, code, autoVersionName, autoModel);
   });
 
   return { built: true };

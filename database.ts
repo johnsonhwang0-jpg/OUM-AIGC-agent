@@ -325,22 +325,33 @@ async function initDatabase(): Promise<Database> {
       moduleId TEXT NOT NULL,
       code TEXT,
       createdAt TEXT NOT NULL,
+      versionName TEXT NOT NULL DEFAULT '',
+      model TEXT NOT NULL DEFAULT '',
+      isActive INTEGER NOT NULL DEFAULT 0,
       FOREIGN KEY (projectId) REFERENCES projects(id) ON DELETE CASCADE
     )
   `);
 
+  // 兼容老库：为已存在的表补齐新字段（CREATE TABLE IF NOT EXISTS 不会添加新列）
+  try {
+    database.run(`ALTER TABLE generated_app_code ADD COLUMN versionName TEXT NOT NULL DEFAULT ''`);
+  } catch {}
+  try {
+    database.run(`ALTER TABLE generated_app_code ADD COLUMN model TEXT NOT NULL DEFAULT ''`);
+  } catch {}
+  try {
+    database.run(`ALTER TABLE generated_app_code ADD COLUMN isActive INTEGER NOT NULL DEFAULT 0`);
+  } catch {}
+
+  // 老数据迁移：把每条记录标记为 active（老表里每个 module 只有一份，自然就是 active）
+  database.run(`UPDATE generated_app_code SET isActive = 1 WHERE isActive = 0 AND id IN (
+    SELECT MIN(id) FROM generated_app_code GROUP BY projectId, moduleId
+  )`);
+
+  // 旧唯一索引（如存在）删除，改为普通索引支持多版本
+  try { database.run(`DROP INDEX IF EXISTS idx_app_code_project_module`); } catch {}
+  database.run(`CREATE INDEX IF NOT EXISTS idx_app_code_project_module ON generated_app_code(projectId, moduleId)`);
   database.run(`CREATE INDEX IF NOT EXISTS idx_app_code_project ON generated_app_code(projectId)`);
-  // 加唯一索引前清理存量重复行（同 module_scripts）
-  database.run(`
-    DELETE FROM generated_app_code WHERE id NOT IN (
-      SELECT id FROM generated_app_code a1
-      WHERE a1.createdAt = (
-        SELECT MAX(a2.createdAt) FROM generated_app_code a2
-        WHERE a2.projectId = a1.projectId AND a2.moduleId = a1.moduleId
-      )
-    )
-  `);
-  database.run(`CREATE UNIQUE INDEX IF NOT EXISTS idx_app_code_project_module ON generated_app_code(projectId, moduleId)`);
 
   database.run(`
     CREATE TABLE IF NOT EXISTS prompt_templates (
@@ -919,23 +930,185 @@ export async function closeDatabase(): Promise<void> {
   }
 }
 
-export async function saveGeneratedAppCode(projectId: string, moduleId: string, code: string): Promise<void> {
+export interface AppCodeVersion {
+  id: string;
+  projectId: string;
+  moduleId: string;
+  code: string;
+  createdAt: string;
+  versionName: string;
+  model: string;
+  isActive: boolean;
+}
+
+/**
+ * 保存一次新生成的 App 代码为新版本（不覆盖旧版本）。
+ * 同时把该 module 下其他版本设为 inactive，新版本为 active。
+ * versionName 形如 "切片名_模型名_2026-07-03 14:30"。
+ */
+export async function saveGeneratedAppCodeVersion(
+  projectId: string,
+  moduleId: string,
+  code: string,
+  versionName: string,
+  model: string,
+): Promise<AppCodeVersion> {
   const database = await getDatabase();
-  const id = `appcode-${projectId}-${moduleId}`;
+  const id = `appcode-${projectId}-${moduleId}-${Date.now()}`;
   const now = new Date().toISOString();
 
+  // 先把同 module 的其他版本设为 inactive
   database.run(
-    `INSERT INTO generated_app_code (id, projectId, moduleId, code, createdAt)
-     VALUES (?, ?, ?, ?, ?)
-     ON CONFLICT(projectId, moduleId) DO UPDATE SET code = excluded.code, createdAt = excluded.createdAt`,
-    [id, projectId, moduleId, code, now]
+    `UPDATE generated_app_code SET isActive = 0 WHERE projectId = ? AND moduleId = ?`,
+    [projectId, moduleId],
   );
+  // 插入新版本并标记为 active
+  database.run(
+    `INSERT INTO generated_app_code (id, projectId, moduleId, code, createdAt, versionName, model, isActive)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 1)`,
+    [id, projectId, moduleId, code, now, versionName, model],
+  );
+  saveDatabase(database);
+
+  return {
+    id,
+    projectId,
+    moduleId,
+    code,
+    createdAt: now,
+    versionName,
+    model,
+    isActive: true,
+  };
+}
+
+/**
+ * 列出某 module 下所有版本（最新在前），不含 code 正文（避免传输过大）。
+ */
+export async function listAppCodeVersions(projectId: string, moduleId: string): Promise<Omit<AppCodeVersion, 'code'>[]> {
+  const database = await getDatabase();
+  const result = database.exec(
+    `SELECT id, projectId, moduleId, createdAt, versionName, model, isActive
+     FROM generated_app_code
+     WHERE projectId = ? AND moduleId = ?
+     ORDER BY createdAt DESC`,
+    [projectId, moduleId],
+  );
+
+  if (result.length === 0) return [];
+
+  const cols = result[0].columns;
+  return result[0].values.map(row => ({
+    id: row[cols.indexOf('id')] as string,
+    projectId: row[cols.indexOf('projectId')] as string,
+    moduleId: row[cols.indexOf('moduleId')] as string,
+    createdAt: row[cols.indexOf('createdAt')] as string,
+    versionName: row[cols.indexOf('versionName')] as string,
+    model: row[cols.indexOf('model')] as string,
+    isActive: Boolean(row[cols.indexOf('isActive')]),
+  }));
+}
+
+/**
+ * 获取指定版本的完整 code。
+ */
+export async function getAppCodeVersion(versionId: string): Promise<AppCodeVersion | null> {
+  const database = await getDatabase();
+  const result = database.exec(
+    `SELECT id, projectId, moduleId, code, createdAt, versionName, model, isActive
+     FROM generated_app_code WHERE id = ?`,
+    [versionId],
+  );
+
+  if (result.length === 0 || result[0].values.length === 0) return null;
+
+  const cols = result[0].columns;
+  const row = result[0].values[0];
+  return {
+    id: row[cols.indexOf('id')] as string,
+    projectId: row[cols.indexOf('projectId')] as string,
+    moduleId: row[cols.indexOf('moduleId')] as string,
+    code: row[cols.indexOf('code')] as string,
+    createdAt: row[cols.indexOf('createdAt')] as string,
+    versionName: row[cols.indexOf('versionName')] as string,
+    model: row[cols.indexOf('model')] as string,
+    isActive: Boolean(row[cols.indexOf('isActive')]),
+  };
+}
+
+/**
+ * 删除指定版本。若删除的是 active 版本，会把同 module 最新的一条设为 active。
+ */
+export async function deleteAppCodeVersion(versionId: string): Promise<void> {
+  const database = await getDatabase();
+
+  // 先查这条记录所属的 projectId/moduleId/isActive
+  const result = database.exec(
+    `SELECT projectId, moduleId, isActive FROM generated_app_code WHERE id = ?`,
+    [versionId],
+  );
+  if (result.length === 0 || result[0].values.length === 0) return;
+
+  const cols = result[0].columns;
+  const row = result[0].values[0];
+  const projectId = row[cols.indexOf('projectId')] as string;
+  const moduleId = row[cols.indexOf('moduleId')] as string;
+  const wasActive = Boolean(row[cols.indexOf('isActive')]);
+
+  database.run(`DELETE FROM generated_app_code WHERE id = ?`, [versionId]);
+
+  // 如果删的是 active，把同 module 剩余最新一条设为 active
+  if (wasActive) {
+    database.run(
+      `UPDATE generated_app_code SET isActive = 1
+       WHERE id = (
+         SELECT id FROM generated_app_code
+         WHERE projectId = ? AND moduleId = ?
+         ORDER BY createdAt DESC LIMIT 1
+       )`,
+      [projectId, moduleId],
+    );
+  }
   saveDatabase(database);
 }
 
+/**
+ * 把指定版本设为 active（同 module 其他版本自动 inactive）。
+ */
+export async function setActiveAppCodeVersion(versionId: string): Promise<void> {
+  const database = await getDatabase();
+
+  const result = database.exec(
+    `SELECT projectId, moduleId FROM generated_app_code WHERE id = ?`,
+    [versionId],
+  );
+  if (result.length === 0 || result[0].values.length === 0) return;
+
+  const cols = result[0].columns;
+  const row = result[0].values[0];
+  const projectId = row[cols.indexOf('projectId')] as string;
+  const moduleId = row[cols.indexOf('moduleId')] as string;
+
+  database.run(
+    `UPDATE generated_app_code SET isActive = 0 WHERE projectId = ? AND moduleId = ?`,
+    [projectId, moduleId],
+  );
+  database.run(`UPDATE generated_app_code SET isActive = 1 WHERE id = ?`, [versionId]);
+  saveDatabase(database);
+}
+
+/**
+ * 兼容旧接口：返回某 module 当前 active 版本的 code（无则返回最新一条）。
+ */
 export async function getGeneratedAppCode(projectId: string, moduleId: string): Promise<string | null> {
   const database = await getDatabase();
-  const result = database.exec(`SELECT code FROM generated_app_code WHERE projectId = ? AND moduleId = ?`, [projectId, moduleId]);
+  const result = database.exec(
+    `SELECT code FROM generated_app_code
+     WHERE projectId = ? AND moduleId = ?
+     ORDER BY isActive DESC, createdAt DESC
+     LIMIT 1`,
+    [projectId, moduleId],
+  );
 
   if (result.length === 0 || result[0].values.length === 0) {
     return null;

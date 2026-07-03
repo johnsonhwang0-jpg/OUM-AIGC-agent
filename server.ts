@@ -19,7 +19,11 @@ import {
   getModuleScripts,
   saveExtractedContent,
   getExtractedContents,
-  saveGeneratedAppCode,
+  saveGeneratedAppCodeVersion,
+  listAppCodeVersions,
+  getAppCodeVersion,
+  deleteAppCodeVersion,
+  setActiveAppCodeVersion,
   getGeneratedAppCode,
   Project,
   PromptTemplate,
@@ -867,19 +871,25 @@ app.post("/api/projects/:id/extracted", projectWriteLock, async (req, res) => {
   }
 });
 
-// 保存生成的App代码
+// 保存生成的App代码（追加为新版本，不覆盖旧版本）
 app.post("/api/projects/:id/app-code", projectWriteLock, async (req, res) => {
   try {
-    const { moduleId, code } = req.body;
-    await saveGeneratedAppCode(req.params.id, moduleId, code);
-    res.json({ success: true });
+    const { moduleId, code, versionName, model } = req.body;
+    if (!moduleId || !code) {
+      return res.status(400).json({ error: "moduleId and code are required" });
+    }
+    // versionName 形如 "{切片名}_{模型名}_{时间}"，前端组装；后端兜底补默认值
+    const finalVersionName = versionName || `v${Date.now()}`;
+    const finalModel = model || "";
+    const version = await saveGeneratedAppCodeVersion(req.params.id, moduleId, code, finalVersionName, finalModel);
+    res.json({ success: true, version });
   } catch (error) {
     console.error("Failed to save app code:", error);
     res.status(500).json({ error: "Failed to save app code" });
   }
 });
 
-// 获取生成的App代码
+// 获取生成的App代码（返回当前 active 版本的 code，兼容旧前端）
 app.get("/api/projects/:id/app-code/:moduleId", async (req, res) => {
   try {
     const code = await getGeneratedAppCode(req.params.id, req.params.moduleId);
@@ -887,6 +897,51 @@ app.get("/api/projects/:id/app-code/:moduleId", async (req, res) => {
   } catch (error) {
     console.error("Failed to get app code:", error);
     res.status(500).json({ error: "Failed to get app code" });
+  }
+});
+
+// 列出某 module 下所有版本（不含 code 正文，仅元信息）
+app.get("/api/projects/:id/app-code/:moduleId/versions", async (req, res) => {
+  try {
+    const versions = await listAppCodeVersions(req.params.id, req.params.moduleId);
+    res.json({ versions });
+  } catch (error) {
+    console.error("Failed to list app code versions:", error);
+    res.status(500).json({ error: "Failed to list versions" });
+  }
+});
+
+// 获取指定版本的完整 code
+app.get("/api/projects/:id/app-code-version/:versionId", async (req, res) => {
+  try {
+    const version = await getAppCodeVersion(req.params.versionId);
+    if (!version) return res.status(404).json({ error: "Version not found" });
+    res.json({ version });
+  } catch (error) {
+    console.error("Failed to get app code version:", error);
+    res.status(500).json({ error: "Failed to get version" });
+  }
+});
+
+// 删除指定版本
+app.delete("/api/projects/:id/app-code-version/:versionId", projectWriteLock, async (req, res) => {
+  try {
+    await deleteAppCodeVersion(req.params.versionId);
+    res.json({ success: true });
+  } catch (error) {
+    console.error("Failed to delete app code version:", error);
+    res.status(500).json({ error: "Failed to delete version" });
+  }
+});
+
+// 把指定版本设为 active（切换查看）
+app.put("/api/projects/:id/app-code-version/:versionId/activate", projectWriteLock, async (req, res) => {
+  try {
+    await setActiveAppCodeVersion(req.params.versionId);
+    res.json({ success: true });
+  } catch (error) {
+    console.error("Failed to activate app code version:", error);
+    res.status(500).json({ error: "Failed to activate version" });
   }
 });
 
@@ -1143,7 +1198,7 @@ designRationale 	 描述2-3个综合应用场景，说明完整的问题场景
 
     // 阶段 2：按前端选择的 provider + model 调用（sliceProvider/sliceModel 在 try 外声明）
     console.log(`🔄 [parse-book] provider=${sliceProvider} model=${sliceModel}`);
-    outputText = await callAIByProvider(sliceProvider, sliceModel, finalPromptMessage, finalSystemInstruction, 16384, true);
+    outputText = await callAIByProvider(sliceProvider, sliceModel, finalPromptMessage, finalSystemInstruction, 20000, true);
 
     try {
       const resultObj = parseJsonResponse(outputText);
@@ -1616,7 +1671,7 @@ ${(extractedContent || "General academic curriculum rules relative to " + chapte
     
     // 阶段 2：按前端选择的 provider + model 调用
     console.log(`🔄 [generate-script] provider=${scriptProvider} model=${scriptModel}`);
-    outputText = await callAIByProvider(scriptProvider, scriptModel, finalPromptText, finalSystemInstruction, 6144, false);
+    outputText = await callAIByProvider(scriptProvider, scriptModel, finalPromptText, finalSystemInstruction, 20000, false);
 
     res.json({
       markdown: outputText.trim(),
@@ -1662,7 +1717,7 @@ ${scriptMarkdown}`;
     // API 模式：按 DB 配置的 provider + model 调用
     // Codex 模式已迁移到独立的 /api/codex-build/* 异步轮询架构
     console.log(`🔄 [generate-app-code] provider=${appProvider} model=${appModel}`);
-    let outputText = await callAIByProvider(appProvider, appModel, promptText, systemInstruction, 32000, false);
+    let outputText = await callAIByProvider(appProvider, appModel, promptText, systemInstruction, 65000, false);
     // HTML 完整性保障：callAIByProvider 已做 token 级续写，但仍可能漏 </html>，
     // 这里检测结构完整性，不完整则继续续写直到产出完整 HTML
     outputText = await ensureCompleteHtml(appProvider, appModel, promptText, systemInstruction, outputText);

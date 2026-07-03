@@ -12,7 +12,7 @@
 // 由 vite.config.ts 的 define 注入；tsc --noEmit 时声明可见
 declare const __BUILD_TIME__: string | undefined;
 
-export const APP_VERSION = "1.3.11";
+export const APP_VERSION = "1.3.12";
 // 构建时自动注入；兜底用于非 Vite 环境（如纯 tsc）
 export const VERSION_UPDATED_AT =
   typeof __BUILD_TIME__ !== "undefined"
@@ -46,6 +46,21 @@ export interface VersionEntry {
  * 版本历史（最新在前）
  */
 export const VERSION_HISTORY: VersionEntry[] = [
+  {
+    version: "1.3.12",
+    updatedAt: "",
+    gitCommit: "",
+    note: "",
+    changes: [
+      "AI 调用阶段 maxTokens 调整：Slice 16384→20000、Script 6144→20000（消除必然续写，token 消耗降 3-4 倍）、Build App 32000→65000（适配 qwen3.7-max/glm-5.2 上限）。",
+      "ApiDebugDrawer 去掉冗余 Mgmt 按钮；Edit 模式新增「版本」按钮，可从 Prompt Management 已保存版本中载入 systemPrompt/userPrompt 填充到编辑框（不自动保存，可继续修改）。",
+      "AIManagement 4 处渐变按钮（New Prompt / Add API Key / 2 处 Modal Save）改为实色 cyan + glow，符合 UI 规范；Prompt Management 左侧栏目名称统一为切片/脚本生成/构建应用，右侧标题用 currentGroup 保持一致。",
+      "Build App 多版本管理：generated_app_code 表新增 versionName/model/isActive 字段，移除覆盖式唯一索引改为多版本追加；新增 5 个 DB 函数（saveGeneratedAppCodeVersion/listAppCodeVersions/getAppCodeVersion/deleteAppCodeVersion/setActiveAppCodeVersion）；server.ts 新增版本列表/取版本/删版本/激活版本 4 个端点；orchestrator 自动模式同步改用新函数。",
+      "Build App 版本切换 UI：Scene Simulation Game 顶部栏新增自定义下拉版本选择器（Preview/Code tab 左侧），每行显示「模型名·时间」，hover 显示删除按钮；支持切换版本预览、删除任意版本。",
+      "Code 视图改为可编辑 textarea：Preview 基于最新 finalCode 实时渲染；新增「存为新版本」按钮，编辑后的代码可保存为 manual-edit 版本。",
+      "UI-GUIDELINE.md 更新：5.6 渐变按钮改为全面禁止；新增 6.5-6.8 沉淀 Setting 页面 UI 模式（左侧导航+右侧内容、子 tab、概览卡片网格、表格）；8 项违规点状态更新。",
+    ]
+  },
   {
     version: "1.3.11",
     updatedAt: "2026-07-03 13:31:30",

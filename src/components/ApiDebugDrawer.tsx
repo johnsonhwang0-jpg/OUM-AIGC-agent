@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from "react";
-import { X, Settings, Info, RefreshCw, CheckCircle2, XCircle, Edit3, Save, FileText, Bot, Copy, ChevronDown, Play } from "lucide-react";
+import { X, Settings, Info, RefreshCw, CheckCircle2, XCircle, Edit3, Save, Bot, Copy, ChevronDown, Play, History } from "lucide-react";
 import { useLanguage } from "../i18n/LanguageContext";
 import { ModelSelectorInline, type ModelSelection } from "./ModelSelector";
 import { resolveDisplayedPrompt } from "../utils/debugPrompt";
@@ -70,6 +70,9 @@ const ApiDebugDrawer: React.FC<ApiDebugDrawerProps> = ({
   const [lastCall, setLastCall] = useState<{ time: string; status: "success" | "error" } | null>(null);
   const [globalSettings, setGlobalSettings] = useState<{ outputLanguage: OutputLanguage; audienceDesc: string } | null>(null);
   const [modelExpanded, setModelExpanded] = useState(false);
+  const [versionListOpen, setVersionListOpen] = useState(false);
+  const [versionList, setVersionList] = useState<any[]>([]);
+  const [versionListLoading, setVersionListLoading] = useState(false);
 
   // Load saved prompt from DB when drawer opens
   useEffect(() => {
@@ -130,6 +133,34 @@ const ApiDebugDrawer: React.FC<ApiDebugDrawerProps> = ({
     setEditSystemPrompt(effectiveSystemPrompt);
     setEditUserPrompt(effectiveUserPrompt);
     setEditing(true);
+    setVersionListOpen(false);
+  };
+
+  // 加载当前 aiEntry 的所有已保存 prompt 版本
+  const handleLoadVersions = async () => {
+    if (versionListOpen) {
+      setVersionListOpen(false);
+      return;
+    }
+    setVersionListLoading(true);
+    try {
+      const res = await fetch(`/api/prompt-templates?aiEntry=${aiEntry}`);
+      const data = await res.json();
+      setVersionList(Array.isArray(data) ? data : []);
+      setVersionListOpen(true);
+    } catch (e) {
+      console.error("Failed to load prompt versions:", e);
+      setVersionList([]);
+      setVersionListOpen(true);
+    }
+    setVersionListLoading(false);
+  };
+
+  // 选择某个历史版本填充到编辑框（不自动保存，用户可继续修改）
+  const handleSelectVersion = (tpl: any) => {
+    setEditSystemPrompt(tpl.systemPrompt || "");
+    setEditUserPrompt(tpl.userPromptTemplate || "");
+    setVersionListOpen(false);
   };
 
   const handleSave = async () => {
@@ -331,6 +362,16 @@ const ApiDebugDrawer: React.FC<ApiDebugDrawerProps> = ({
                 {editing ? (
                   <>
                     <button
+                      onClick={handleLoadVersions}
+                      disabled={versionListLoading}
+                      className="px-2.5 py-1 rounded-md bg-cyan-500/10 border border-cyan-500/20 text-cyan-400 text-[10px] font-semibold hover:bg-cyan-500/20 transition cursor-pointer flex items-center gap-1 disabled:opacity-50"
+                      title={language === "en" ? "Load from saved versions" : "从已保存版本载入"}
+                    >
+                      <History className="w-3 h-3" />
+                      {versionListLoading ? (language === "en" ? "..." : "...") : (language === "en" ? "Versions" : "版本")}
+                      <ChevronDown className={`w-2.5 h-2.5 transition-transform ${versionListOpen ? "rotate-180" : ""}`} />
+                    </button>
+                    <button
                       onClick={() => setEditing(false)}
                       className="px-2.5 py-1 rounded-md bg-white/5 border border-white/10 text-slate-400 text-[10px] font-semibold hover:bg-white/10 transition cursor-pointer flex items-center gap-1"
                     >
@@ -347,28 +388,56 @@ const ApiDebugDrawer: React.FC<ApiDebugDrawerProps> = ({
                     </button>
                   </>
                 ) : (
-                  <>
-                    <button
-                      onClick={() => { onClose(); window.location.hash = "#settings"; }}
-                      className="px-2.5 py-1 rounded-md bg-cyan-500/10 border border-cyan-500/20 text-cyan-400 text-[10px] font-semibold hover:bg-cyan-500/20 transition cursor-pointer flex items-center gap-1"
-                    >
-                      <FileText className="w-3 h-3" />
-                      {language === "en" ? "Mgmt" : "管理"}
-                    </button>
-                    <button
-                      onClick={handleEdit}
-                      className="px-2.5 py-1 rounded-md bg-purple-500/10 border border-purple-500/20 text-purple-400 text-[10px] font-semibold hover:bg-purple-500/20 transition cursor-pointer flex items-center gap-1"
-                    >
-                      <Edit3 className="w-3 h-3" />
-                      {language === "en" ? "Edit" : "编辑"}
-                    </button>
-                  </>
+                  <button
+                    onClick={handleEdit}
+                    className="px-2.5 py-1 rounded-md bg-purple-500/10 border border-purple-500/20 text-purple-400 text-[10px] font-semibold hover:bg-purple-500/20 transition cursor-pointer flex items-center gap-1"
+                  >
+                    <Edit3 className="w-3 h-3" />
+                    {language === "en" ? "Edit" : "编辑"}
+                  </button>
                 )}
               </div>
             </div>
 
             {/* 组内容 */}
             <div className="p-3 space-y-3">
+              {/* 版本选择列表 - 仅 editing + versionListOpen 时显示 */}
+              {editing && versionListOpen && (
+                <div className="space-y-1.5">
+                  <label className="text-[9px] font-bold text-slate-600 uppercase tracking-wider">
+                    {language === "en" ? "Saved Versions · click to load into editor" : "已保存版本 · 点击载入到编辑框"}
+                  </label>
+                  <div className="bg-[#050508] border border-white/10 rounded-lg max-h-48 overflow-y-auto">
+                    {versionList.length === 0 ? (
+                      <div className="p-3 text-[10px] text-slate-600 italic text-center">
+                        {language === "en" ? "No saved versions" : "暂无已保存版本"}
+                      </div>
+                    ) : (
+                      versionList.map((tpl, i) => (
+                        <button
+                          key={tpl.id || i}
+                          onClick={() => handleSelectVersion(tpl)}
+                          className="w-full px-3 py-2 flex items-center justify-between gap-2 text-left hover:bg-white/5 transition cursor-pointer border-b border-white/5 last:border-b-0"
+                        >
+                          <div className="flex items-center gap-2 min-w-0 flex-1">
+                            {tpl.isActive && (
+                              <span className="px-1 py-0.5 rounded bg-emerald-500/15 text-emerald-400 text-[9px] font-bold shrink-0">ACTIVE</span>
+                            )}
+                            <span className="text-[11px] text-slate-300 truncate">{tpl.name || `v${i + 1}`}</span>
+                          </div>
+                          <span className="text-[9px] text-slate-600 shrink-0">
+                            {tpl.updatedAt ? new Date(tpl.updatedAt).toLocaleString(language === "en" ? "en-US" : "zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }) : ""}
+                          </span>
+                        </button>
+                      ))
+                    )}
+                  </div>
+                  <p className="text-[9px] text-slate-600 italic">
+                    {language === "en" ? "Loading a version fills the editor; you can still edit before saving." : "载入版本会填充编辑框，保存前仍可修改。"}
+                  </p>
+                </div>
+              )}
+
               {/* Global Generation Context - 注入到 System Prompt 的全局要求（只读） */}
               {globalSettings && (
                 <div className="space-y-1.5">

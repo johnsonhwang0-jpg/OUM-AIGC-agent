@@ -195,20 +195,12 @@ className="bg-{color}-500/10 hover:bg-{color}-500/20 text-{color}-400 border bor
 
 **用途**：TaskManager 操作、状态相关动作。
 
-### 5.6 渐变按钮（⚠️ 仅限品牌表达）
-
-```tsx
-// AIManagement 品牌 CTA（purple → cyan）
-className="bg-gradient-to-r from-purple-500 to-cyan-500 hover:from-purple-600 hover:to-cyan-600 text-white text-sm font-semibold rounded-lg px-5 py-2 transition cursor-pointer"
-
-// Codex 保存（emerald → teal，成功语义）
-className="bg-gradient-to-r from-emerald-500 to-teal-500 ..."
-```
+### 5.6 渐变按钮（❌ 已全面禁止）
 
 **规则**：
-- ✅ **仅允许**在 AIManagement 区域使用渐变，作为该区域的品牌主题表达
-- ❌ **禁止**在其他区域使用渐变按钮
-- ❌ **禁止** `from-cyan-500/20 to-purple-500/20` 这种半透明渐变（ApiDebugDrawer 已违规，需改为 primary 实色按钮）
+- ❌ **禁止所有渐变按钮**，包括 `from-purple-500 to-cyan-500`、`from-emerald-500 to-teal-500`、半透明渐变等
+- 所有原渐变按钮统一改为 **primary 实色 cyan 按钮**（见 5.1）
+- 品牌表达通过图标、色调按钮（5.5）和容器边框色体现，不再用渐变按钮
 
 ---
 
@@ -278,6 +270,82 @@ className="bg-white/5 border border-white/10 focus:border-purple-500/50 outline-
 - 全局 focus 统一用 `cyan`，仅 AIManagement 区域用 `purple`
 - textarea 用于代码/模板时加 `font-mono resize-y leading-relaxed`
 
+### 6.5 左侧导航 + 右侧内容布局（Setting 页面范式）
+
+```tsx
+// 外层 flex 容器
+className="flex h-full"
+
+// 左侧导航栏
+className="w-64 border-r border-white/10 flex flex-col shrink-0"
+// 导航栏内部：分组 label + 导航项列表
+className="p-4 space-y-2"
+// 分组 label
+className="text-[10px] uppercase tracking-wider text-slate-500 px-2 mb-2"
+
+// 右侧内容区
+className="flex-1 overflow-y-auto p-6"
+```
+
+**导航项样式**：
+```tsx
+// active（tinted 色块，用该组的语义色）
+className="bg-{color}-500/20 border-{color}-500/40 text-{color}-300 p-3 rounded-lg border"
+
+// inactive
+className="bg-white/5 border-white/10 hover:bg-white/10 p-3 rounded-lg border"
+```
+
+**规则**：
+- 左侧导航项名称必须与右侧主标题**完全一致**（点"智能切片"→右侧显示"智能切片"）
+- 多子项组（如 Build App 含 API/Codex CLI）在右侧内容区顶部用子 tab 切换，左侧组名保持统一
+
+### 6.6 子 tab 切换（组内多模式）
+
+```tsx
+// 容器
+className="flex items-center gap-1 mb-4 pb-3 border-b border-white/5"
+
+// active tab（tinted）
+className="px-3 py-1.5 rounded-md bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-xs font-semibold"
+
+// inactive tab
+className="px-3 py-1.5 rounded-md text-slate-400 hover:text-white border border-transparent text-xs font-semibold"
+```
+
+**规则**：子 tab 用于同一组内的模式切换（如 API vs Codex CLI），颜色跟随组语义色。
+
+### 6.7 概览卡片网格（状态速览）
+
+```tsx
+// 网格容器
+className="grid grid-cols-3 gap-4"
+
+// 单张卡片
+className="rounded-xl border border-white/10 bg-[#0a0a0f] p-4"
+// 卡片内：图标 + 标题 + 摘要 + 编辑按钮（右上角）
+```
+
+**用途**：3 个 AI 调用入口的当前模型配置速览（CurrentModelsOverview）。
+**规则**：卡片右上角放编辑入口（图标按钮），点击内联展开 ModelSelectorInline 切换。
+
+### 6.8 表格（Prompt/Key 列表）
+
+```tsx
+// 外层
+className="border border-white/10 rounded-xl overflow-hidden"
+
+// thead
+className="bg-white/5 border-b border-white/10"
+// th
+className="text-left px-4 py-3 text-xs font-semibold text-slate-400 uppercase tracking-wider"
+
+// 行 hover
+className="hover:bg-white/5"
+```
+
+**规则**：表格统一用 `rounded-xl` 外框，表头用 `uppercase tracking-wider` 强约定，状态列用徽章（5.5 色调按钮样式）。
+
 ---
 
 ## 7. 状态色映射
@@ -307,40 +375,23 @@ className="bg-white/5 border border-white/10 focus:border-purple-500/50 outline-
 
 以下是从代码中发现的违反规范的地方，按优先级排序：
 
-### 🔴 高优先级
+### ✅ 已修复
 
-1. **ApiDebugDrawer 执行按钮渐变**（`ApiDebugDrawer.tsx:560`）
-   - 现状：`bg-gradient-to-r from-cyan-500/20 to-purple-500/20`
-   - 问题：半透明渐变，系统孤例，与主按钮规范冲突
-   - 修正：改为 primary 实色 cyan 按钮
+1. ~~**ApiDebugDrawer 执行按钮渐变**~~（v1.3.11 已改为实色 cyan）
+2. ~~**AI 调用状态色用 green/yellow**~~（v1.3.11 已改为 emerald/amber）
+3. ~~**AIManagement Modal 用紫调背景**~~（v1.3.11 已改为 `#0a0a0f`）
+4. ~~**AIManagement 输入框用紫调背景**~~（v1.3.11 已改为 `#050508`）
+5. ~~**ModelSelector 下拉用独立背景**~~（v1.3.11 已改为 `#0a0a0f`）
+6. ~~**AIManagement 4 处渐变按钮**~~（New Prompt / Add API Key / 2 处 Modal Save，本次已改为实色 cyan + glow）
+7. ~~**Prompt Management 左右名称不一致**~~（左侧"切片"→"智能切片"、"脚本生成"→"互动脚本生成"，右侧标题改用 group label，本次已修复）
 
-2. **AI 调用状态色用 green/yellow**（`App.tsx:3240-3249`）
-   - 现状：`green-400`/`yellow-400`
-   - 问题：与全局 emerald/amber 体系冲突
-   - 修正：`green-400` → `emerald-400`，`yellow-400` → `amber-400`
+### 🟢 低优先级（可保留）
 
-### 🟡 中优先级
-
-3. **AIManagement Modal 用紫调背景**（`AIManagement.tsx:967`、`1480`）
-   - 现状：`bg-[#1a1a2e]`
-   - 问题：与全局 Modal `bg-[#0a0a0f]` 不一致
-   - 修正：改为 `bg-[#0a0a0f]`
-
-4. **AIManagement 输入框用紫调背景**（`AIManagement.tsx:763`）
-   - 现状：`bg-[#11111b]`
-   - 修正：改为 `bg-[#050508]` 或 `bg-white/5`
-
-5. **ModelSelector 下拉用独立背景**（`ModelSelector.tsx:307`）
-   - 现状：`bg-[#0a0a12]`
-   - 修正：改为 `bg-[#0a0a0f]`
-
-### 🟢 低优先级
-
-6. **Step4 嵌套区用半透明背景**（`App.tsx:4149`）
+8. **Step4 嵌套区用半透明背景**（`App.tsx:4149`）
    - 现状：`bg-[#030305]/60`
    - 修正：可保留，或改为 `bg-[#050508]`
 
-7. **AI 重新切片按钮用 amber→orange 渐变**（`App.tsx:3311`）
+9. **AI 重新切片按钮用 amber→orange 渐变**（`App.tsx:3311`）
    - 现状：`from-amber-500/10 to-orange-500/10`
    - 修正：可保留（AI 解析语义），或改为 tinted amber 按钮
 
@@ -372,11 +423,13 @@ className="bg-white/5 border border-white/10 focus:border-purple-500/50 outline-
 
 按本规范统一调整 UI，建议顺序：
 
-1. **先修违规点**：第 8 节高优先级 2 项（渐变按钮 + green/yellow 状态色）
-2. **统一 Modal 背景**：AIManagement 3 处紫调改为 `#0a0a0f`
-3. **提取 Token**：`@theme` 定义背景语义 token，全局替换硬编码 hex
-4. **抽象组件**：把 Card/Modal/Drawer/Button 抽成共享组件（可选，非必须）
+1. ~~**先修违规点**：第 8 节高优先级 2 项（渐变按钮 + green/yellow 状态色）~~ ✅ 已完成
+2. ~~**统一 Modal 背景**：AIManagement 3 处紫调改为 `#0a0a0f`~~ ✅ 已完成
+3. ~~**AIManagement 渐变按钮全改实色 cyan**~~ ✅ 已完成
+4. ~~**Prompt Management 左右名称一致**~~ ✅ 已完成
+5. **提取 Token**：`@theme` 定义背景语义 token，全局替换硬编码 hex（待执行）
+6. **抽象组件**：把 Card/Modal/Drawer/Button 抽成共享组件（可选，非必须）
 
 ---
 
-*本文档基于 v1.3.11 代码现状提炼，随 UI 演进同步更新。*
+*本文档基于 v1.3.11 代码现状提炼，随 UI 演进同步更新。最近一次更新：沉淀 Setting 页面 UI 模式（6.5-6.8）、全面禁止渐变按钮、修复 7 项违规点。*

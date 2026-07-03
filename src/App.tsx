@@ -4,7 +4,7 @@ import {
   MessageSquare, Send, RefreshCw, FileText, Settings, ArrowRight, ArrowLeft, Gamepad2,
   CheckCircle2, XCircle, Compass, HelpCircle, Info, Download, Copy, AlertCircle,
   Award, Trophy, ChevronRight, CornerDownRight, Volume2, Gamepad, Lock, Code2, Terminal,
-  Maximize2, Minimize2, X, Eye, Scissors, FileCode, Rocket, Zap, Bot
+  Maximize2, Minimize2, X, Eye, Scissors, FileCode, Rocket, Zap, Bot, ChevronDown, Save
 } from "lucide-react";
 import { useLanguage, type TranslationKey } from "./i18n/LanguageContext";
 
@@ -381,6 +381,90 @@ function greet(name) {
   const [selectedStep5ModuleId, setSelectedStep5ModuleId] = useState<string | null>(null);
   const [moduleAppCodes, setModuleAppCodes] = useState<Record<string, string>>({}); // moduleId -> generated code
   const [moduleGenerating, setModuleGenerating] = useState<Record<string, boolean>>({}); // moduleId -> is generating
+  // 多版本管理：每个 module 的 app-code 版本列表 + 当前选中的版本 ID
+  const [appCodeVersions, setAppCodeVersions] = useState<Record<string, Array<{ id: string; versionName: string; model: string; createdAt: string; isActive: boolean }>>>({}); // moduleId -> versions
+  const [activeVersionId, setActiveVersionId] = useState<string | null>(null); // 当前正在预览的版本 ID
+  const [versionDropdownOpen, setVersionDropdownOpen] = useState(false); // 版本下拉面板展开状态
+
+  // 拉取某 module 的版本列表并更新 state
+  const refreshAppCodeVersions = async (projectId: string, moduleId: string) => {
+    try {
+      const res = await fetch(`/api/projects/${projectId}/app-code/${moduleId}/versions`);
+      if (!res.ok) return;
+      const data = await res.json();
+      const versions: Array<{ id: string; versionName: string; model: string; createdAt: string; isActive: boolean }> = Array.isArray(data.versions) ? data.versions : [];
+      setAppCodeVersions(prev => ({ ...prev, [moduleId]: versions }));
+      const active = versions.find(v => v.isActive);
+      setActiveVersionId(active ? active.id : (versions.length > 0 ? versions[0].id : null));
+    } catch (e) {
+      console.warn("Failed to load app code versions:", e);
+    }
+  };
+
+  // 格式化版本显示名：模型名 + 时间（不显示切片名，同一切片下切换场景里切片名是冗余的）
+  const formatVersionLabel = (v: { model: string; createdAt: string }): string => {
+    const modelName = v.model || "unknown";
+    // createdAt 是 ISO 字符串，转成 MM-DD HH:mm 显示
+    let timeStr = "";
+    try {
+      const d = new Date(v.createdAt);
+      timeStr = `${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+    } catch {
+      timeStr = v.createdAt?.slice(5, 16)?.replace("T", " ") || "";
+    }
+    return `${modelName} · ${timeStr}`;
+  };
+
+  // 切换到指定版本：后端 activate + 前端拉 code
+  const handleSwitchAppCodeVersion = async (versionId: string) => {
+    if (!currentProjectId || !selectedStep5ModuleId) return;
+    try {
+      // 拉该版本完整 code
+      const codeRes = await fetch(`/api/projects/${currentProjectId}/app-code-version/${versionId}`);
+      if (!codeRes.ok) return;
+      const codeData = await codeRes.json();
+      const code = codeData.version?.code || "";
+      setFinalCode(code);
+      setActiveVersionId(versionId);
+      // 后端标记为 active（异步，不阻塞预览）
+      fetch(`/api/projects/${currentProjectId}/app-code-version/${versionId}/activate`, { method: "PUT" }).catch(() => {});
+      // 更新本地 moduleAppCodes 缓存
+      setModuleAppCodes(prev => ({ ...prev, [selectedStep5ModuleId]: code }));
+      // 刷新版本列表的 active 标记
+      setAppCodeVersions(prev => {
+        const list = prev[selectedStep5ModuleId] || [];
+        return { ...prev, [selectedStep5ModuleId]: list.map(v => ({ ...v, isActive: v.id === versionId })) };
+      });
+    } catch (e) {
+      console.error("Failed to switch version:", e);
+    }
+  };
+
+  // 删除指定版本
+  const handleDeleteAppCodeVersion = async (versionId: string) => {
+    if (!currentProjectId || !selectedStep5ModuleId) return;
+    if (!confirm(language === "en" ? "Delete this version? This cannot be undone." : "删除此版本？不可恢复。")) return;
+    try {
+      const res = await fetch(`/api/projects/${currentProjectId}/app-code-version/${versionId}`, { method: "DELETE" });
+      if (!res.ok) return;
+      // 刷新版本列表
+      await refreshAppCodeVersions(currentProjectId, selectedStep5ModuleId);
+      // 如果删的是当前预览版本，切到新的 active
+      if (versionId === activeVersionId) {
+        const codeRes = await fetch(`/api/projects/${currentProjectId}/app-code/${selectedStep5ModuleId}`);
+        if (codeRes.ok) {
+          const data = await codeRes.json();
+          const newCode = data.code || "";
+          setFinalCode(newCode);
+          setModuleAppCodes(prev => ({ ...prev, [selectedStep5ModuleId]: newCode }));
+        }
+      }
+      // 保持下拉打开，便于连续删除
+      addAgentMessage(language === "en" ? `🗑️ Version deleted.` : `🗑️ 已删除版本。`);
+    } catch (e) {
+      console.error("Failed to delete version:", e);
+    }
+  };
 
   // Helper functions to flatten new object types to strings for UI display
   const getSummaryText = (summary: BookModule['summary']): string => {
@@ -2490,10 +2574,22 @@ ${script.conclusion}
       // Save generated code to backend and local state
       if (currentProjectId && generatedCode) {
         setModuleAppCodes(prev => ({ ...prev, [selectedStep5ModuleId]: generatedCode }));
+        // 构造版本名：{切片名}_{模型名}_{生成时间}
+        const safeSliceTitle = (mod.title || selectedStep5ModuleId).replace(/[\\/:*?"<>|]/g, "").slice(0, 30);
+        const usedModel = buildMode === "codex" ? "codex" : (buildModelConfig.model || "api");
+        const safeModelName = usedModel.replace(/[\\/:*?"<>|]/g, "").slice(0, 30);
+        const ts = new Date().toLocaleString("zh-CN", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }).replace(/[\/\s:]/g, "");
+        const versionName = `${safeSliceTitle}_${safeModelName}_${ts}`;
         fetch(`/api/projects/${currentProjectId}/app-code`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ moduleId: selectedStep5ModuleId, code: generatedCode })
+          body: JSON.stringify({ moduleId: selectedStep5ModuleId, code: generatedCode, versionName, model: usedModel })
+        }).then(async (res) => {
+          // 保存成功后刷新版本列表
+          const data = await res.json().catch(() => ({}));
+          const newVersionId = data?.version?.id;
+          await refreshAppCodeVersions(currentProjectId, selectedStep5ModuleId);
+          if (newVersionId) setActiveVersionId(newVersionId);
         }).catch(err => console.error(language === "en" ? "Failed to save App code:" : "保存App代码失败:", err));
       }
       
@@ -2545,6 +2641,10 @@ ${script.conclusion}
       setOutputTab('preview');
     } else {
       setFinalCode('');
+    }
+    // 拉取该 module 的版本列表
+    if (currentProjectId) {
+      refreshAppCodeVersions(currentProjectId, moduleId);
     }
   };
 
@@ -4541,10 +4641,67 @@ API地址：https://api.deepseek.com/chat/completions`}
                 <div className="flex-1 min-h-0 bg-[#0a0a0f] border border-white/10 rounded-2xl flex flex-col overflow-hidden">
                   <div className="bg-[#050508] border-b border-white/10 px-4 py-3 flex flex-wrap items-center justify-between gap-3 shrink-0">
                     <div className="flex items-center gap-4">
-                      <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-300">
-                        <Settings className="w-4 h-4 text-cyan-400" /> {language === "en" ? "Scene Simulation Game" : "场景模拟游戏"}
-                      </div>
-                      
+                      {/* 版本切换器：自定义下拉面板，每行带删除按钮 */}
+                      {selectedStep5ModuleId && appCodeVersions[selectedStep5ModuleId] && appCodeVersions[selectedStep5ModuleId].length > 0 && (
+                        <div className="relative">
+                          <button
+                            onClick={() => setVersionDropdownOpen(o => !o)}
+                            className="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-white/5 hover:bg-white/10 border border-white/10 text-[10px] text-slate-300 font-mono transition cursor-pointer"
+                            title={language === "en" ? "Switch / delete version" : "切换 / 删除版本"}
+                          >
+                            <Layers className="w-3 h-3 text-cyan-400" />
+                            <span className="max-w-[200px] truncate">
+                              {(() => {
+                                const cur = appCodeVersions[selectedStep5ModuleId].find(v => v.id === activeVersionId);
+                                return cur ? formatVersionLabel(cur) : (language === "en" ? "Select version" : "选择版本");
+                              })()}
+                            </span>
+                            <ChevronDown className={`w-2.5 h-2.5 transition-transform ${versionDropdownOpen ? "rotate-180" : ""}`} />
+                          </button>
+                          {versionDropdownOpen && (
+                            <>
+                              {/* 点击外部关闭 */}
+                              <div className="fixed inset-0 z-40" onClick={() => setVersionDropdownOpen(false)} />
+                              <div className="absolute top-full left-0 mt-1 z-50 min-w-[280px] max-w-[360px] bg-[#0a0a0f] border border-white/15 rounded-lg shadow-xl overflow-hidden">
+                                <div className="px-3 py-2 border-b border-white/10 text-[9px] font-bold text-slate-500 uppercase tracking-wider flex items-center justify-between">
+                                  <span>{language === "en" ? "Versions" : "版本列表"}</span>
+                                  <span className="text-slate-600 normal-case font-mono">{appCodeVersions[selectedStep5ModuleId].length}</span>
+                                </div>
+                                <div className="max-h-64 overflow-y-auto">
+                                  {appCodeVersions[selectedStep5ModuleId].map(v => (
+                                    <div
+                                      key={v.id}
+                                      className={`flex items-center gap-2 px-3 py-2 border-b border-white/5 last:border-b-0 transition group ${
+                                        v.id === activeVersionId ? 'bg-cyan-500/10' : 'hover:bg-white/5'
+                                      }`}
+                                    >
+                                      <button
+                                        onClick={() => { handleSwitchAppCodeVersion(v.id); setVersionDropdownOpen(false); }}
+                                        className="flex-1 min-w-0 text-left cursor-pointer"
+                                      >
+                                        <div className="flex items-center gap-1.5">
+                                          {v.isActive && <span className="text-cyan-400 text-[10px]">★</span>}
+                                          <span className={`text-[11px] truncate ${v.id === activeVersionId ? 'text-cyan-300 font-semibold' : 'text-slate-300'}`}>
+                                            {formatVersionLabel(v)}
+                                          </span>
+                                        </div>
+                                      </button>
+                                      <button
+                                        onClick={(e) => { e.stopPropagation(); handleDeleteAppCodeVersion(v.id); }}
+                                        className="p-1 rounded text-slate-600 hover:text-red-400 hover:bg-red-500/10 transition cursor-pointer opacity-0 group-hover:opacity-100"
+                                        title={language === "en" ? "Delete this version" : "删除此版本"}
+                                      >
+                                        <Trash2 className="w-3 h-3" />
+                                      </button>
+                                    </div>
+                                  ))}
+                                </div>
+                              </div>
+                            </>
+                          )}
+                        </div>
+                      )}
+
                       {finalCode && (
                         <div className="flex items-center bg-white/5 p-0.5 rounded-lg border border-white/10">
                           <button
@@ -4611,8 +4768,39 @@ API地址：https://api.deepseek.com/chat/completions`}
                           title="Scene Simulation Preview"
                         />
                       ) : (
-                        <div className="p-4 overflow-auto select-text flex-1">
-                          <pre className="text-cyan-200/80 text-[11px] font-mono whitespace-pre leading-relaxed">{finalCode}</pre>
+                        <div className="p-3 flex-1 min-h-0 flex flex-col gap-2">
+                          <div className="flex items-center justify-between shrink-0">
+                            <span className="text-[9px] text-slate-600 font-mono">
+                              {language === "en" ? "Editable · switch to Preview to see live result" : "可编辑 · 切换到 Preview 查看实时效果"}
+                            </span>
+                            <button
+                              onClick={() => {
+                                if (!currentProjectId || !selectedStep5ModuleId) return;
+                                fetch(`/api/projects/${currentProjectId}/app-code`, {
+                                  method: 'POST',
+                                  headers: { 'Content-Type': 'application/json' },
+                                  body: JSON.stringify({
+                                    moduleId: selectedStep5ModuleId,
+                                    code: finalCode,
+                                    versionName: `${modules.find(m => m.id === selectedStep5ModuleId)?.title || selectedStep5ModuleId}_manual-edit_${new Date().toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }).replace(/[\/\s:]/g, "")}`,
+                                    model: "manual-edit",
+                                  })
+                                }).then(() => currentProjectId && refreshAppCodeVersions(currentProjectId, selectedStep5ModuleId))
+                                  .catch(err => console.error("Failed to save edited code:", err));
+                              }}
+                              className="px-2 py-0.5 rounded text-[9px] font-bold bg-cyan-500/10 text-cyan-400 border border-cyan-500/20 hover:bg-cyan-500/20 transition cursor-pointer"
+                              title={language === "en" ? "Save as new version" : "保存为新版本"}
+                            >
+                              <Save className="w-2.5 h-2.5 inline mr-1" />
+                              {language === "en" ? "Save as version" : "存为新版本"}
+                            </button>
+                          </div>
+                          <textarea
+                            value={finalCode}
+                            onChange={(e) => setFinalCode(e.target.value)}
+                            className="flex-1 w-full bg-[#050508] border border-white/10 rounded-md p-3 text-cyan-200/80 text-[11px] font-mono whitespace-pre leading-relaxed resize-none focus:outline-none focus:border-cyan-500/40"
+                            spellCheck={false}
+                          />
                         </div>
                       )
                     ) : (

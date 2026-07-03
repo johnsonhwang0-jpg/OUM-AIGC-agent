@@ -156,7 +156,7 @@ const MAIN_GROUPS: {
   {
     key: "slice",
     labelZh: "切片",
-    labelEn: "Slice",
+    labelEn: "Slicing",
     icon: "📄",
     color: "cyan",
     entries: ["smart-split"],
@@ -858,13 +858,13 @@ export function PromptTab({ language }: { language: "zh" | "en" }) {
         )}
         <div className="flex items-center justify-between mb-4">
           <h2 className="text-lg font-bold flex items-center gap-2">
-            <span className="text-xl">{currentEntry.icon}</span>
-            {language === "en" ? currentEntry.nameEn : currentEntry.name}
+            <span className="text-xl">{currentGroup.icon}</span>
+            {language === "en" ? currentGroup.labelEn : currentGroup.labelZh}
             <span className="text-xs text-slate-500 font-normal">({prompts.length})</span>
           </h2>
           <button
             onClick={handleCreate}
-            className="flex items-center gap-2 px-4 py-2 rounded-lg bg-gradient-to-r from-purple-500 to-cyan-500 hover:from-purple-600 hover:to-cyan-600 text-white text-sm font-semibold transition cursor-pointer"
+            className="flex items-center gap-2 px-4 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-600 text-white text-sm font-semibold border border-cyan-400/25 shadow-[0_0_15px_rgba(6,182,212,0.3)] transition cursor-pointer"
           >
             <Plus className="w-4 h-4" />
             {t("新建提示词", "New Prompt")}
@@ -875,7 +875,7 @@ export function PromptTab({ language }: { language: "zh" | "en" }) {
           <div className="text-center text-slate-500 text-sm py-8">{t("加载中...", "Loading...")}</div>
         ) : prompts.length === 0 ? (
           <div className="text-center text-slate-500 text-sm py-12 bg-white/5 border border-white/10 rounded-xl">
-            <div className="text-3xl mb-3">{currentEntry.icon}</div>
+            <div className="text-3xl mb-3">{currentGroup.icon}</div>
             <div>{t("暂无提示词，点击「新建提示词」添加", "No prompts yet, click 'New Prompt' to add")}</div>
           </div>
         ) : (
@@ -1079,7 +1079,7 @@ export function PromptTab({ language }: { language: "zh" | "en" }) {
               <button
                 onClick={handleSave}
                 disabled={loading}
-                className="px-5 py-2 rounded-lg bg-gradient-to-r from-purple-500 to-cyan-500 hover:from-purple-600 hover:to-cyan-600 text-white text-sm font-semibold transition cursor-pointer disabled:opacity-50"
+                className="px-5 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-600 text-white text-sm font-semibold border border-cyan-400/25 shadow-[0_0_15px_rgba(6,182,212,0.3)] transition cursor-pointer disabled:opacity-50"
               >
                 {loading ? t("保存中...", "Saving...") : t("保存", "Save")}
               </button>
@@ -1369,7 +1369,7 @@ export function ModelTab({ language }: { language: "zh" | "en" }) {
         </div>
         <button
           onClick={handleCreate}
-          className="flex items-center gap-2 px-4 py-2 rounded-lg bg-gradient-to-r from-purple-500 to-cyan-500 hover:from-purple-600 hover:to-cyan-600 text-white text-sm font-semibold transition cursor-pointer"
+          className="flex items-center gap-2 px-4 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-600 text-white text-sm font-semibold border border-cyan-400/25 shadow-[0_0_15px_rgba(6,182,212,0.3)] transition cursor-pointer"
         >
           <Plus className="w-4 h-4" />
           {t("添加 API Key", "Add API Key")}
@@ -1585,7 +1585,7 @@ export function ModelTab({ language }: { language: "zh" | "en" }) {
               <button
                 onClick={handleSave}
                 disabled={loading}
-                className="px-5 py-2 rounded-lg bg-gradient-to-r from-purple-500 to-cyan-500 hover:from-purple-600 hover:to-cyan-600 text-white text-sm font-semibold transition cursor-pointer disabled:opacity-50"
+                className="px-5 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-600 text-white text-sm font-semibold border border-cyan-400/25 shadow-[0_0_15px_rgba(6,182,212,0.3)] transition cursor-pointer disabled:opacity-50"
               >
                 {loading ? t("保存中...", "Saving...") : t("保存", "Save")}
               </button>
