@@ -48,9 +48,9 @@ export interface VersionEntry {
 export const VERSION_HISTORY: VersionEntry[] = [
   {
     version: "1.3.13",
-    updatedAt: "",
-    gitCommit: "",
-    note: "",
+    updatedAt: "2026-07-03 22:32:27",
+    gitCommit: "837a98b",
+    note: "feat: enhance AI debug STATUS, fix build app preview, unify module sidebar",
     changes: [
       "AI Config STATUS 增强：collectOpenAIStream 解析 SSE 末尾 usage chunk；callAIByProvider 返回 {content, meta}，meta 含 continuationRounds/elapsedMs/promptTokens/completionTokens/totalTokens/finishReason；ensureCompleteHtml 累加续写轮次和 token；3 个调用点 _meta.aiMeta 透传；ApiDebugDrawer STATUS 区显示计时器/模型名/token 数/续写轮次/耗时；calling 时前端计时器每秒刷新。",
       "修复 Build App Debug Drawer 显示 userPrompt 被截断 bug：calling 时去掉 markdown.substring(0, 5000) 截断；API 分支拿到 data._meta 时用真实 systemInstruction/userPrompt/aiMeta 覆盖 calling 时的预估值。",
