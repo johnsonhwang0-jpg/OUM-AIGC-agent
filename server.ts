@@ -450,6 +450,20 @@ async function getCodexRunArtifacts(runId: string): Promise<any[]> {
 }
 
 // 统一 AI 调用：按 provider 查 key，用 model 调 OpenAI 兼容端点，支持自动续写
+interface CallAiMeta {
+  continuationRounds: number;     // 续写轮次（含首轮，所以 >=1）
+  elapsedMs: number;              // 总耗时
+  promptTokens?: number;          // 累计 prompt tokens
+  completionTokens?: number;      // 累计 completion tokens
+  totalTokens?: number;           // 累计 total tokens
+  finishReason?: string | null;   // 最终 finishReason
+}
+
+interface CallAiResult {
+  content: string;
+  meta: CallAiMeta;
+}
+
 async function callAIByProvider(
   provider: string,
   model: string,
@@ -457,7 +471,7 @@ async function callAIByProvider(
   systemPrompt: string,
   maxTokens: number = 4096,
   jsonMode: boolean = true
-): Promise<string> {
+): Promise<CallAiResult> {
   const { apiKey, baseUrl } = await resolveCredentials(provider);
   if (!apiKey) {
     throw new Error(`No API key configured for provider "${provider}". Please configure it in Setting → AI Management.`);
@@ -468,7 +482,13 @@ async function callAIByProvider(
   const chatUrl = getChatCompletionsUrl(provider, baseUrl);
   console.log(`🔄 [callAIByProvider] provider=${provider} model=${model} url=${chatUrl} maxTokens=${maxTokens} jsonMode=${jsonMode}`);
 
+  const startedAt = Date.now();
   let accumulated = "";
+  let continuationRounds = 0;
+  let promptTokens: number | undefined;
+  let completionTokens: number | undefined;
+  let totalTokens: number | undefined;
+  let lastFinishReason: string | null | undefined;
   const maxRounds = 5;
 
   for (let round = 0; round < maxRounds; round++) {
@@ -505,10 +525,18 @@ async function callAIByProvider(
     }
     if (!result) throw lastError || new Error("AI request failed");
 
+    continuationRounds += 1;
     const content = result.content;
     const finishReason = result.finishReason;
     accumulated += content;
-    console.log(`[callAIByProvider] ${provider}/${model} round ${round + 1}: +${content.length} chars, finish=${finishReason}, interrupted=${result.interrupted}`);
+    // 累加 usage（每轮的 prompt 含历史累积输出，故 prompt/completion 都叠加）
+    if (result.usage) {
+      promptTokens = (promptTokens || 0) + (result.usage.promptTokens || 0);
+      completionTokens = (completionTokens || 0) + (result.usage.completionTokens || 0);
+      totalTokens = (totalTokens || 0) + (result.usage.totalTokens || 0);
+    }
+    lastFinishReason = finishReason;
+    console.log(`[callAIByProvider] ${provider}/${model} round ${round + 1}: +${content.length} chars, finish=${finishReason}, interrupted=${result.interrupted}, tokens={prompt:${result.usage?.promptTokens}, completion:${result.usage?.completionTokens}}`);
 
     const completeJson = jsonMode ? extractCompleteJsonContent(accumulated) : null;
     if (completeJson) {
@@ -518,7 +546,17 @@ async function callAIByProvider(
     if (finishReason !== "length" && !result.interrupted) break;
   }
 
-  return accumulated;
+  return {
+    content: accumulated,
+    meta: {
+      continuationRounds,
+      elapsedMs: Date.now() - startedAt,
+      promptTokens,
+      completionTokens,
+      totalTokens,
+      finishReason: lastFinishReason,
+    },
+  };
 }
 
 /**
@@ -526,6 +564,7 @@ async function callAIByProvider(
  * callAIByProvider 已基于 finishReason=length 做了 token 级续写，
  * 但模型可能返回 finishReason=stop 却漏了 </html>。
  * 本函数检测 HTML 结构完整性，不完整则主动续写，保持和 AI 的连线直到产出完整 HTML。
+ * 续写轮次和 token 累加到传入的 initialMeta 上，返回合并后的 meta。
  */
 async function ensureCompleteHtml(
   provider: string,
@@ -533,8 +572,10 @@ async function ensureCompleteHtml(
   prompt: string,
   systemPrompt: string,
   initialHtml: string,
-): Promise<string> {
+  initialMeta: CallAiMeta,
+): Promise<CallAiResult> {
   let html = initialHtml;
+  const meta: CallAiMeta = { ...initialMeta };
   const maxRounds = 8;
 
   for (let round = 0; round < maxRounds; round++) {
@@ -562,6 +603,7 @@ async function ensureCompleteHtml(
 
     const { apiKey, baseUrl } = await resolveCredentials(provider);
     const chatUrl = getChatCompletionsUrl(provider, baseUrl);
+    const roundStart = Date.now();
 
     let result;
     try {
@@ -590,10 +632,18 @@ async function ensureCompleteHtml(
 
     // 重叠去重后拼接
     html = dedupeOverlap(html, continuation);
+    meta.continuationRounds += 1;
+    meta.elapsedMs += Date.now() - roundStart;
+    if (result.usage) {
+      meta.promptTokens = (meta.promptTokens || 0) + (result.usage.promptTokens || 0);
+      meta.completionTokens = (meta.completionTokens || 0) + (result.usage.completionTokens || 0);
+      meta.totalTokens = (meta.totalTokens || 0) + (result.usage.totalTokens || 0);
+    }
+    meta.finishReason = result.finishReason;
     console.log(`[ensureCompleteHtml] round ${round + 1}: +${continuation.length} chars, 总长度=${html.length}, finish=${result.finishReason}`);
   }
 
-  return html;
+  return { content: html, meta };
 }
 
 /**
@@ -1195,10 +1245,13 @@ designRationale 	 描述2-3个综合应用场景，说明完整的问题场景
     console.log("==========================================\n");
 
     let outputText: string;
+    let aiMeta: CallAiMeta | undefined;
 
     // 阶段 2：按前端选择的 provider + model 调用（sliceProvider/sliceModel 在 try 外声明）
     console.log(`🔄 [parse-book] provider=${sliceProvider} model=${sliceModel}`);
-    outputText = await callAIByProvider(sliceProvider, sliceModel, finalPromptMessage, finalSystemInstruction, 20000, true);
+    const sliceAiResult = await callAIByProvider(sliceProvider, sliceModel, finalPromptMessage, finalSystemInstruction, 20000, true);
+    outputText = sliceAiResult.content;
+    aiMeta = sliceAiResult.meta;
 
     try {
       const resultObj = parseJsonResponse(outputText);
@@ -1236,7 +1289,8 @@ designRationale 	 描述2-3个综合应用场景，说明完整的问题场景
           model: sliceModel,
           provider: "deepseek",
           systemInstruction: finalSystemInstruction,
-          userPrompt: finalPromptMessage
+          userPrompt: finalPromptMessage,
+          aiMeta
         }
       });
     } catch (parseErr) {
@@ -1252,7 +1306,8 @@ designRationale 	 描述2-3个综合应用场景，说明完整的问题场景
           systemInstruction,
           userPrompt: promptMessage,
           error: "AI JSON解析失败，使用启发式fallback",
-          rawResponse: outputText.substring(0, 2000)
+          rawResponse: outputText.substring(0, 2000),
+          aiMeta
         }
       });
     }
@@ -1668,10 +1723,11 @@ ${(extractedContent || "General academic curriculum rules relative to " + chapte
     }
 
     let outputText: string;
-    
+
     // 阶段 2：按前端选择的 provider + model 调用
     console.log(`🔄 [generate-script] provider=${scriptProvider} model=${scriptModel}`);
-    outputText = await callAIByProvider(scriptProvider, scriptModel, finalPromptText, finalSystemInstruction, 20000, false);
+    const scriptAiResult = await callAIByProvider(scriptProvider, scriptModel, finalPromptText, finalSystemInstruction, 20000, false);
+    outputText = scriptAiResult.content;
 
     res.json({
       markdown: outputText.trim(),
@@ -1679,7 +1735,8 @@ ${(extractedContent || "General academic curriculum rules relative to " + chapte
         model: scriptModel,
         provider: scriptProvider,
         systemInstruction: finalSystemInstruction,
-        userPrompt: finalPromptText
+        userPrompt: finalPromptText,
+        aiMeta: scriptAiResult.meta
       }
     });
 
@@ -1717,10 +1774,11 @@ ${scriptMarkdown}`;
     // API 模式：按 DB 配置的 provider + model 调用
     // Codex 模式已迁移到独立的 /api/codex-build/* 异步轮询架构
     console.log(`🔄 [generate-app-code] provider=${appProvider} model=${appModel}`);
-    let outputText = await callAIByProvider(appProvider, appModel, promptText, systemInstruction, 65000, false);
+    const appAiResult = await callAIByProvider(appProvider, appModel, promptText, systemInstruction, 65000, false);
     // HTML 完整性保障：callAIByProvider 已做 token 级续写，但仍可能漏 </html>，
     // 这里检测结构完整性，不完整则继续续写直到产出完整 HTML
-    outputText = await ensureCompleteHtml(appProvider, appModel, promptText, systemInstruction, outputText);
+    const htmlResult = await ensureCompleteHtml(appProvider, appModel, promptText, systemInstruction, appAiResult.content, appAiResult.meta);
+    const outputText = htmlResult.content;
 
     // Strip markdown code fences and any explanatory text before/after code
     let code = outputText.trim();
@@ -1731,7 +1789,18 @@ ${scriptMarkdown}`;
     code = code.replace(/```(?:html|HTML)?\s*\n?/gi, "");
     code = code.trim();
 
-    res.json({ code, model: appModel, provider: appProvider });
+    res.json({
+      code,
+      model: appModel,
+      provider: appProvider,
+      _meta: {
+        model: appModel,
+        provider: appProvider,
+        systemInstruction,
+        userPrompt: promptText,
+        aiMeta: htmlResult.meta
+      }
+    });
   } catch (error: any) {
     console.error("Error generating app code:", error);
     res.status(500).json({ error: error.message || "Failed to generate app code" });

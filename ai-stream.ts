@@ -15,10 +15,17 @@ export interface StreamChatCompletionOptions {
   fetchImpl?: typeof fetch;
 }
 
+export interface ChatUsage {
+  promptTokens?: number;
+  completionTokens?: number;
+  totalTokens?: number;
+}
+
 export interface StreamChatCompletionResult {
   content: string;
   finishReason: string | null;
   interrupted: boolean;
+  usage?: ChatUsage;
 }
 
 function getErrorMessage(raw: string): string {
@@ -76,6 +83,7 @@ export async function collectOpenAIStream(response: Response): Promise<StreamCha
   let buffer = "";
   let content = "";
   let finishReason: string | null = null;
+  let usage: ChatUsage | undefined;
 
   const processEvent = (event: string): boolean => {
     const data = event
@@ -92,6 +100,14 @@ export async function collectOpenAIStream(response: Response): Promise<StreamCha
     const choice = parsed?.choices?.[0];
     content += choice?.delta?.content || "";
     if (choice?.finish_reason) finishReason = choice.finish_reason;
+    // 末尾 chunk 携带 usage（stream_options.include_usage=true 时）
+    if (parsed?.usage) {
+      usage = {
+        promptTokens: parsed.usage.prompt_tokens,
+        completionTokens: parsed.usage.completion_tokens,
+        totalTokens: parsed.usage.total_tokens,
+      };
+    }
     return false;
   };
 
@@ -107,7 +123,7 @@ export async function collectOpenAIStream(response: Response): Promise<StreamCha
       for (const event of events) {
         if (processEvent(event)) {
           await reader.cancel();
-          return { content, finishReason, interrupted: false };
+          return { content, finishReason, interrupted: false, usage };
         }
       }
     }
@@ -120,13 +136,13 @@ export async function collectOpenAIStream(response: Response): Promise<StreamCha
       }
     }
     if (!content) throw error;
-    return { content, finishReason, interrupted: true };
+    return { content, finishReason, interrupted: true, usage };
   }
 
   buffer += decoder.decode();
   if (buffer.trim()) processEvent(buffer);
 
-  return { content, finishReason, interrupted: false };
+  return { content, finishReason, interrupted: false, usage };
 }
 
 export async function streamChatCompletion(

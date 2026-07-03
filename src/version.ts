@@ -12,7 +12,7 @@
 // 由 vite.config.ts 的 define 注入；tsc --noEmit 时声明可见
 declare const __BUILD_TIME__: string | undefined;
 
-export const APP_VERSION = "1.3.12";
+export const APP_VERSION = "1.3.13";
 // 构建时自动注入；兜底用于非 Vite 环境（如纯 tsc）
 export const VERSION_UPDATED_AT =
   typeof __BUILD_TIME__ !== "undefined"
@@ -46,6 +46,20 @@ export interface VersionEntry {
  * 版本历史（最新在前）
  */
 export const VERSION_HISTORY: VersionEntry[] = [
+  {
+    version: "1.3.13",
+    updatedAt: "",
+    gitCommit: "",
+    note: "",
+    changes: [
+      "AI Config STATUS 增强：collectOpenAIStream 解析 SSE 末尾 usage chunk；callAIByProvider 返回 {content, meta}，meta 含 continuationRounds/elapsedMs/promptTokens/completionTokens/totalTokens/finishReason；ensureCompleteHtml 累加续写轮次和 token；3 个调用点 _meta.aiMeta 透传；ApiDebugDrawer STATUS 区显示计时器/模型名/token 数/续写轮次/耗时；calling 时前端计时器每秒刷新。",
+      "修复 Build App Debug Drawer 显示 userPrompt 被截断 bug：calling 时去掉 markdown.substring(0, 5000) 截断；API 分支拿到 data._meta 时用真实 systemInstruction/userPrompt/aiMeta 覆盖 calling 时的预估值。",
+      "Build App 生成中切换切片可正常预览其他切片：isGeneratingApp 改为 generatingModuleId（区分哪个切片在生成）；渲染层只在 selectedStep5ModuleId===generatingModuleId 时显示 spinner；生成完成时 only-if stillViewingThisModule 才 setFinalCode，避免覆盖其他切片预览；setModuleAppCodes 用 targetModuleId 避免存错切片。",
+      "ModuleSidebar 组件统一 Step 3/4/5 切片列表 UI：variant prop（extract/script/build）控制状态徽章组合；build 模式下 generatingModuleId 对应切片显示 amber 闪烁「生成中」徽章。",
+      "移除 AutomationPanel：删除 Automation.tsx 文件和 Step 3 的「开始自动生成」按钮，布局调整为 flex-1 占满。",
+      "新增 todo.md：记录 9 项待办（代码质量优化层1-3、Debug 验证按钮、UI 风格确认阶段、自然语言修改 HTML、项目级风格一致性、单章节输入 UX、Prompt 模块化抽取）。",
+    ]
+  },
   {
     version: "1.3.12",
     updatedAt: "2026-07-03 16:27:07",

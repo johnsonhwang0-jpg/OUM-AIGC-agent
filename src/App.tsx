@@ -55,8 +55,8 @@ import rehypeRaw from "rehype-raw";
 import AIManagement from "./components/AIManagement";
 import SystemSettings from "./components/SystemSettings";
 import { APP_VERSION } from "./version";
-import ApiDebugDrawer from "./components/ApiDebugDrawer";
-import { AutomationPanel } from "./components/Automation";
+import ApiDebugDrawer, { type AiMetaInfo } from "./components/ApiDebugDrawer";
+import { ModuleSidebar } from "./components/ModuleSidebar";
 import { NewProjectModal, type NewProjectResult } from "./components/NewProjectModal";
 import { TaskManager } from "./components/TaskManager";
 import { HomeView, type HomeProject } from "./components/HomeView";
@@ -210,6 +210,7 @@ export default function App() {
     status: 'idle' | 'calling' | 'success' | 'error';
     rawResponse: string;
     timestamp: string;
+    aiMeta?: AiMetaInfo;
   }>({
     model: 'deepseek-v4-flash',
     systemPrompt: '',
@@ -228,6 +229,7 @@ export default function App() {
     status: 'idle' | 'calling' | 'success' | 'error';
     rawResponse: string;
     timestamp: string;
+    aiMeta?: AiMetaInfo;
   }>({
     model: 'deepseek-v4-flash',
     systemPrompt: '你是一个顶级的全栈工程师，必须输出可直接运行的完整代码，注重UI美感和交互细节，如果代码被截断要主动重试。只需要输出代码，不需要解释文字。',
@@ -306,7 +308,10 @@ function greet(name) {
   // Step 4 States: UI Preference and App Generation
   const [uiTheme, setUiTheme] = useState<'minimal' | 'cyberpunk' | 'cartoon' | 'retro'>('minimal');
   const [primaryColor, setPrimaryColor] = useState<string>('#06b6d4');
-  const [isGeneratingApp, setIsGeneratingApp] = useState(false);
+  // null=未在生成；某 string=该 moduleId 正在生成（禁止并发，同一时间只允许一个）
+  const [generatingModuleId, setGeneratingModuleId] = useState<string | null>(null);
+  // 兼容旧代码的派生布尔
+  const isGeneratingApp = generatingModuleId !== null;
   const [finalCode, setFinalCode] = useState<string>('');
   const [outputTab, setOutputTab] = useState<'code' | 'preview'>('preview');
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
@@ -1575,7 +1580,8 @@ designRationale: 描述2-3个综合应用场景，说明完整的问题场景
           userPrompt: _meta?.userPrompt || prev.userPrompt,
           status: 'error',
           rawResponse: JSON.stringify(_meta, null, 2),
-          timestamp: new Date().toLocaleTimeString()
+          timestamp: new Date().toLocaleTimeString(),
+          aiMeta: _meta?.aiMeta
         }));
         throw new Error(degradedMessage);
       }
@@ -1606,7 +1612,8 @@ designRationale: 描述2-3个综合应用场景，说明完整的问题场景
         userPrompt: _meta?.userPrompt || prev.userPrompt,
         status: 'success',
         rawResponse: JSON.stringify(data, null, 2).substring(0, 2000),
-        timestamp: new Date().toLocaleTimeString()
+        timestamp: new Date().toLocaleTimeString(),
+        aiMeta: _meta?.aiMeta
       }));
       
       setRawBlueprintData(currentRawBlueprint);
@@ -1766,7 +1773,8 @@ designRationale: 描述2-3个综合应用场景，说明完整的问题场景
       systemPrompt: simulationBlueprintSystemPrompt,
       status: 'calling',
       rawResponse: '',
-      timestamp: new Date().toLocaleTimeString()
+      timestamp: new Date().toLocaleTimeString(),
+      aiMeta: undefined
     }));
 
     // Fetch saved prompts from DB
@@ -1848,7 +1856,8 @@ Extracted Content: ${extractedOriginalText.substring(0, 8000)}`;
         userPrompt: responseData?._meta?.userPrompt || prev.userPrompt,
         status: 'success',
         rawResponse: rawText,
-        timestamp: new Date().toLocaleTimeString()
+        timestamp: new Date().toLocaleTimeString(),
+        aiMeta: responseData?._meta?.aiMeta
       }));
 
       const markdown = typeof responseData.markdown === "string" ? responseData.markdown : rawText;
@@ -2387,12 +2396,17 @@ ${script.conclusion}
       return;
     }
 
-    setIsGeneratingApp(true);
-    setFinalCode('');
+    // 记录本次生成针对的切片，用于生成完成时判断是否要更新预览
+    const targetModuleId = selectedStep5ModuleId;
+    setGeneratingModuleId(targetModuleId);
+    // 进入生成态时清空预览，让 spinner 有干净的视觉
+    if (targetModuleId === selectedStep5ModuleId) {
+      setFinalCode('');
+    }
 
     const fixedPrompt = `根据以下要求，帮我实现一个web端的html。这是一个场景模拟游戏，让学生通过这个模拟游戏，将所学的知识进行应用，学以致用。我希望整体互动是沉浸式的，就是每个操作都有丰富的可视化的场景画面。并且我希望不要所有内容都是局限在一个页面上的，而是一个行为可能就是在一个页面上完成。完成这个行为可能就需要进入到新场景了。`;
 
-    const userPrompt = `${fixedPrompt}\n\n以下是该章节的互动脚本内容，请根据脚本中的场景、角色、交互流程、反馈规则等来实现HTML场景模拟游戏：\n\n${markdown.substring(0, 5000)}`;
+    const userPrompt = `${fixedPrompt}\n\n以下是该章节的互动脚本内容，请根据脚本中的场景、角色、交互流程、反馈规则等来实现HTML场景模拟游戏：\n\n${markdown}`;
 
     setAppApiDebugInfo(prev => ({
       ...prev,
@@ -2400,7 +2414,8 @@ ${script.conclusion}
       userPrompt,
       status: 'calling',
       rawResponse: '',
-      timestamp: new Date().toLocaleTimeString()
+      timestamp: new Date().toLocaleTimeString(),
+      aiMeta: undefined
     }));
 
     addAgentMessage(buildMode === "codex"
@@ -2497,7 +2512,7 @@ ${script.conclusion}
 
         if (codexAbortRef.current) {
           // 用户主动停止，不拉结果，直接返回
-          setIsGeneratingApp(false);
+          setGeneratingModuleId(null);
           return;
         }
 
@@ -2551,6 +2566,15 @@ ${script.conclusion}
         }
         const data = JSON.parse(rawText);
         generatedCode = data.code || '';
+        // 用后端 _meta 返回的真实 prompt + aiMeta 覆盖 calling 时的预估值
+        if (data?._meta) {
+          setAppApiDebugInfo(prev => ({
+            ...prev,
+            systemPrompt: data._meta.systemInstruction || prev.systemPrompt,
+            userPrompt: data._meta.userPrompt || prev.userPrompt,
+            aiMeta: data._meta.aiMeta,
+          }));
+        }
       }
 
       // Extract valid HTML from AI response
@@ -2562,7 +2586,13 @@ ${script.conclusion}
         generatedCode = `<!-- ⚠️ Codex 返回内容无法提取为有效 HTML，原始返回前 2000 字符如下：\n\n${preview}\n\n-->\n<!DOCTYPE html><html><body style="font-family:monospace;padding:20px;background:#1a1a1a;color:#f87171;"><h2>Codex 返回内容无法提取为 HTML</h2><p>请打开 API 调试查看完整原始返回。</p><pre style="white-space:pre-wrap;word-break:break-all;font-size:11px;">${preview.replace(/</g, '&lt;')}</pre></body></html>`;
       }
 
-      setFinalCode(generatedCode);
+      // 只有当前仍停留在生成时选中的切片上，才把代码塞进预览区
+      // 否则只更新 moduleAppCodes 缓存，不打扰当前正在查看的切片预览
+      const stillViewingThisModule = selectedStep5ModuleId === targetModuleId;
+      if (stillViewingThisModule) {
+        setFinalCode(generatedCode);
+        setOutputTab('preview');
+      }
 
       setAppApiDebugInfo(prev => ({
         ...prev,
@@ -2570,12 +2600,12 @@ ${script.conclusion}
         rawResponse: (rawCodex || generatedCode).substring(0, 10000),
         timestamp: new Date().toLocaleTimeString()
       }));
-      
+
       // Save generated code to backend and local state
       if (currentProjectId && generatedCode) {
-        setModuleAppCodes(prev => ({ ...prev, [selectedStep5ModuleId]: generatedCode }));
+        setModuleAppCodes(prev => ({ ...prev, [targetModuleId]: generatedCode }));
         // 构造版本名：{切片名}_{模型名}_{生成时间}
-        const safeSliceTitle = (mod.title || selectedStep5ModuleId).replace(/[\\/:*?"<>|]/g, "").slice(0, 30);
+        const safeSliceTitle = (mod.title || targetModuleId).replace(/[\\/:*?"<>|]/g, "").slice(0, 30);
         const usedModel = buildMode === "codex" ? "codex" : (buildModelConfig.model || "api");
         const safeModelName = usedModel.replace(/[\\/:*?"<>|]/g, "").slice(0, 30);
         const ts = new Date().toLocaleString("zh-CN", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }).replace(/[\/\s:]/g, "");
@@ -2583,27 +2613,31 @@ ${script.conclusion}
         fetch(`/api/projects/${currentProjectId}/app-code`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ moduleId: selectedStep5ModuleId, code: generatedCode, versionName, model: usedModel })
+          body: JSON.stringify({ moduleId: targetModuleId, code: generatedCode, versionName, model: usedModel })
         }).then(async (res) => {
-          // 保存成功后刷新版本列表
+          // 保存成功后刷新版本列表（仅当用户当前停留在该切片时才刷新，避免打扰其他切片视图）
           const data = await res.json().catch(() => ({}));
           const newVersionId = data?.version?.id;
-          await refreshAppCodeVersions(currentProjectId, selectedStep5ModuleId);
-          if (newVersionId) setActiveVersionId(newVersionId);
+          if (selectedStep5ModuleId === targetModuleId) {
+            await refreshAppCodeVersions(currentProjectId, targetModuleId);
+            if (newVersionId) setActiveVersionId(newVersionId);
+          }
         }).catch(err => console.error(language === "en" ? "Failed to save App code:" : "保存App代码失败:", err));
       }
-      
-      setIsGeneratingApp(false);
+
+      setGeneratingModuleId(null);
       setCodexRunStatus('completed');
-      setOutputTab('preview');
       addAgentMessage(language === "en"
         ? `✅ **Scenario simulation game generated successfully!**\n\nYou can preview the effect on the right, or switch to the code view to see the HTML source code.`
         : `✅ **场景模拟游戏生成完成！**\n\n你可以在右侧预览效果，或切换到代码视图查看 HTML 源码。`, 'text');
     } catch (err: any) {
-      setIsGeneratingApp(false);
+      setGeneratingModuleId(null);
       setCodexRunStatus('failed');
       const message = err?.message || (language === "en" ? "Unknown error" : "未知错误");
-      setFinalCode(`<!-- ${language === "en" ? "DeepSeek V4 Flash code generation failed" : "DeepSeek V4 Flash 代码生成失败"} -->\n<!-- ${message} -->`);
+      // 仅当用户仍停留在生成切片上时，才把错误占位 HTML 塞进预览区
+      if (selectedStep5ModuleId === targetModuleId) {
+        setFinalCode(`<!-- ${language === "en" ? "DeepSeek V4 Flash code generation failed" : "DeepSeek V4 Flash 代码生成失败"} -->\n<!-- ${message} -->`);
+      }
       setAppApiDebugInfo(prev => ({
         ...prev,
         status: 'error',
@@ -2645,6 +2679,24 @@ ${script.conclusion}
     // 拉取该 module 的版本列表
     if (currentProjectId) {
       refreshAppCodeVersions(currentProjectId, moduleId);
+    }
+  };
+
+  // Step 5 进入时自动选中第一个脚本就绪的切片（与 Step 3/4 行为一致）
+  const ensureStep5Selection = () => {
+    if (selectedStep5ModuleId && modules.some(m => m.id === selectedStep5ModuleId && m.scriptStatus === 'completed')) {
+      // 已有有效选中，仅刷新版本列表
+      if (currentProjectId && selectedStep5ModuleId) {
+        refreshAppCodeVersions(currentProjectId, selectedStep5ModuleId);
+      }
+      return;
+    }
+    const firstReady = modules.find(m => m.scriptStatus === 'completed');
+    if (firstReady) {
+      handleSelectStep5Module(firstReady.id);
+    } else {
+      setSelectedStep5ModuleId(null);
+      setFinalCode('');
     }
   };
 
@@ -2965,7 +3017,13 @@ ${script.conclusion}
                 {language === "en" ? "4. Script" : "4. 互动脚本生成"}
               </button>
               <button
-                onClick={() => modules.some(m => m.scriptStatus === 'completed') && (setViewMode("steps"), setActiveStep(5))}
+                onClick={() => {
+                  if (modules.some(m => m.scriptStatus === 'completed')) {
+                    setViewMode("steps");
+                    setActiveStep(5);
+                    ensureStep5Selection();
+                  }
+                }}
                 disabled={!modules.some(m => m.scriptStatus === 'completed')}
                 className={`text-xs px-2.5 py-1 rounded-md border transition cursor-pointer ${
                   !modules.some(m => m.scriptStatus === 'completed') ? 'opacity-30 cursor-not-allowed' : ''
@@ -3058,6 +3116,7 @@ ${script.conclusion}
                   // 查看详情：进入 steps 视图的 build app 步骤（activeStep=5）
                   setViewMode("steps");
                   setActiveStep(5);
+                  ensureStep5Selection();
                 }}
                 onMinimize={async () => {
                   // 最小化到后台：刷新项目数据（让 steps 视图显示已完成的切片/脚本/app），服务端任务继续运行
@@ -3826,72 +3885,19 @@ API地址：https://api.deepseek.com/chat/completions`}
           {activeStep === 3 && (
             <div className="flex-1 flex flex-col h-full z-10 w-full overflow-hidden animate-fadeIn">
               <div className="flex-1 overflow-y-auto p-6">
-                <div className="w-full space-y-6">
+                <div className="w-full flex-1 flex flex-col min-h-0">
 
-              {/* 自动化面板：仅作启动入口，任务启动后交 TaskManager 展示进度。
-                  无活跃 job 时才渲染（有 job 时进度统一在 TaskManager 看），避免重复看板 + SSE 争抢。 */}
-              {currentProjectId && modules.length > 0 && !automationJobId && (
-                <AutomationPanel
-                  projectId={currentProjectId}
-                  onJobIdChange={setAutomationJobId}
-                  onStarted={() => setViewMode("task-manager")}
-                />
-              )}
-
-              <div className="flex flex-col md:flex-row gap-4">
+              <div className="flex flex-col md:flex-row gap-4 flex-1 min-h-0">
               {/* Left sidebar: Modules list */}
-              <div className="w-full md:w-64 border border-white/10 rounded-2xl bg-[#0a0a0f] p-3 space-y-2 shrink-0 flex flex-col overflow-y-auto">
-                <div className="text-[11px] font-bold text-slate-500 px-2 tracking-wider uppercase mb-1 shrink-0">
-                  {language === "en" ? "Chapter List" : "教材学习关卡 (Chapter List)"}
-                </div>
-
-                {modules.map((mod) => {
-                  const isActive = activeModuleId === mod.id;
-                  const isDone = mod.scriptStatus === 'completed';
-                  const isGen = mod.scriptStatus === 'generating';
-                  const isExtracting = extractingModuleId === mod.id;
-                  const isExtracted = !!extractedModules[mod.id];
-                  
-                  return (
-                    <button 
-                      key={mod.id}
-                      onClick={() => handleSelectModuleForSimulator(mod.id)}
-                      className={`text-left p-2.5 rounded-xl border transition flex flex-col gap-1 w-full shrink-0 cursor-pointer ${
-                        isActive 
-                          ? 'border-cyan-500 bg-cyan-500/10 shadow-[0_0_15px_rgba(6,182,212,0.15)]' 
-                          : 'border-white/5 bg-white/5 hover:border-cyan-500/30 hover:bg-white/10'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between w-full shrink-0">
-                        <span className="text-[10px] font-bold text-slate-400 font-mono tracking-wide">
-                          {mod.chapterIndex}
-                        </span>
-
-                        {/* Status badges */}
-                        <div className="flex items-center gap-1">
-                          {isExtracting ? (
-                            <span className="text-[9px] bg-cyan-500/10 text-cyan-400 px-1.5 py-0.5 rounded font-mono flex items-center gap-0.5 animate-pulse border border-cyan-500/20">
-                              <RefreshCw className="w-2.5 h-2.5 animate-spin" /> {language === "en" ? "Extracting..." : "提取中..."}
-                            </span>
-                          ) : isExtracted ? (
-                            <span className="text-[9px] bg-blue-500/10 text-blue-400 px-1.5 py-0.5 rounded font-mono flex items-center gap-0.5 border border-blue-500/20">
-                              <BookOpen className="w-2.5 h-2.5" /> {language === "en" ? "Extracted" : "已提取"}
-                            </span>
-                          ) : null}
-                        </div>
-                      </div>
-
-                      <h5 className={`font-semibold text-xs leading-normal line-clamp-1 ${isActive ? 'text-cyan-400 font-bold' : 'text-slate-300'}`}>
-                        {mod.title}
-                      </h5>
-
-                      <div className="flex items-center gap-1.5 mt-0.5">
-                        <span className="text-[10px] text-slate-450 text-slate-400 line-clamp-1">📖 {mod.coveredChapters}</span>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
+              <ModuleSidebar
+                modules={modules}
+                selectedId={activeModuleId}
+                onSelect={handleSelectModuleForSimulator}
+                variant="extract"
+                language={language}
+                extractedMap={extractedModules}
+                extractingModuleId={extractingModuleId}
+              />
               {/* Right: Original Text Mapping View */}
               <div className="flex-1 border border-white/10 rounded-2xl bg-[#0a0a0f] flex flex-col overflow-hidden">
                 <div className="bg-[#0a0a0f] px-5 py-3 border-b border-white/10 shrink-0 flex items-center justify-between gap-3">
@@ -4075,68 +4081,15 @@ API地址：https://api.deepseek.com/chat/completions`}
               <div className="p-4 flex-1 flex flex-col md:flex-row gap-4 overflow-hidden min-h-0">
               
               {/* Sub Column left sidebar: Modules Menu list */}
-              <div className="w-full md:w-64 border border-white/10 rounded-2xl bg-[#0a0a0f] p-3 space-y-2 shrink-0 flex flex-col overflow-y-auto max-h-[220px] md:max-h-none">
-                <div className="text-[11px] font-bold text-slate-500 px-2 tracking-wider uppercase mb-1 shrink-0">
-                  {language === "en" ? "Chapter List" : "教材学习关卡 (Chapter List)"}
-                </div>
-
-                {modules.map((mod) => {
-                  const isActive = activeModuleId === mod.id;
-                  const isDone = mod.scriptStatus === 'completed';
-                  const isGen = mod.scriptStatus === 'generating';
-                  const isExtracting = extractingModuleId === mod.id;
-                  const isExtracted = !!extractedModules[mod.id];
-                  
-                  return (
-                    <button 
-                      key={mod.id}
-                      onClick={() => handleSelectModuleForSimulator(mod.id)}
-                      className={`text-left p-2.5 rounded-xl border transition flex flex-col gap-1 w-full shrink-0 cursor-pointer ${
-                        isActive 
-                          ? 'border-cyan-500 bg-cyan-500/10 shadow-[0_0_15px_rgba(6,182,212,0.15)]' 
-                          : 'border-white/5 bg-white/5 hover:border-cyan-500/30 hover:bg-white/10'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between w-full shrink-0">
-                        <span className="text-[10px] font-bold text-slate-400 font-mono tracking-wide">
-                          {mod.chapterIndex}
-                        </span>
-
-                        {/* Status badges */}
-                        <div className="flex items-center gap-1">
-                          {isExtracting ? (
-                            <span className="text-[9px] bg-cyan-500/10 text-cyan-400 px-1.5 py-0.5 rounded font-mono flex items-center gap-0.5 animate-pulse border border-cyan-500/20">
-                              <RefreshCw className="w-2.5 h-2.5 animate-spin" /> {language === "en" ? "Extracting..." : "提取中..."}
-                            </span>
-                          ) : null}
-                          {isDone ? (
-                            <span className="text-[9px] bg-emerald-500/10 text-emerald-400 px-1.5 py-0.5 rounded font-mono font-medium flex items-center gap-0.5 border border-emerald-500/20">
-                              <Check className="w-2.5 h-2.5" /> {language === "en" ? "Generated" : "已生成"}
-                            </span>
-                          ) : isGen ? (
-                            <span className="text-[9px] bg-amber-500/10 text-amber-400 px-1.5 py-0.5 rounded font-mono flex items-center gap-0.5 animate-pulse border border-amber-500/20">
-                              <RefreshCw className="w-2.5 h-2.5 animate-spin" /> {language === "en" ? "Generating..." : "生成中..."}
-                            </span>
-                          ) : (
-                            <span className="text-[9px] bg-white/5 text-slate-500 px-1.5 py-0.5 rounded font-mono border border-white/5 italic">
-                              Pending
-                            </span>
-                          )}
-                        </div>
-                      </div>
-
-                      <h5 className={`font-semibold text-xs leading-normal line-clamp-1 ${isActive ? 'text-cyan-400 font-bold' : 'text-slate-300'}`}>
-                        {mod.title}
-                      </h5>
-
-                      <div className="flex items-center gap-1.5 mt-0.5">
-                        <span className="text-[10px] text-slate-450 text-slate-400 line-clamp-1"> {mod.simulationScript ? (language === "en" ? "Simulator script ready" : "模拟器脚本已就绪") : (mod.coveredChapters || (language === "en" ? "Waiting to generate" : "等待生成"))}</span>
-                      </div>
-                    </button>
-                  );
-                })}
-
-              </div>
+              <ModuleSidebar
+                modules={modules}
+                selectedId={activeModuleId}
+                onSelect={handleSelectModuleForSimulator}
+                variant="script"
+                language={language}
+                extractedMap={extractedModules}
+                extractingModuleId={extractingModuleId}
+              />
 
               {/* Sub Column Middle/Right: Interactive Simulator Terminal & raw scripts files */}
               <div className="flex-1 border border-white/10 rounded-2xl bg-[#0a0a0f] flex flex-col h-full overflow-hidden">
@@ -4364,6 +4317,7 @@ API地址：https://api.deepseek.com/chat/completions`}
                     type="button"
                     onClick={() => {
                       setActiveStep(5);
+                      ensureStep5Selection();
                       addAgentMessage(language === "en" ? "✅ Script ready. Continue to Build App." : "✅ 互动脚本已准备好，继续进入 App 构建。", 'script_ready');
                     }}
                     disabled={!modules.some(module => module.scriptStatus === 'completed')}
@@ -4458,61 +4412,23 @@ API地址：https://api.deepseek.com/chat/completions`}
             <div className="p-4 flex-1 flex flex-col md:flex-row gap-4 overflow-hidden h-full z-10 animate-fadeIn">
               
               {/* Left sidebar: Modules list */}
-              <div className="w-full md:w-64 border border-white/10 rounded-2xl bg-[#0a0a0f] p-3 space-y-2 shrink-0 flex flex-col overflow-y-auto max-h-[220px] md:max-h-none">
-                <div className="text-[11px] font-bold text-slate-500 px-2 tracking-wider uppercase mb-1 shrink-0">
-                  {language === "en" ? "Chapters to Build (Chapter List)" : "待构建切片 (Chapter List)"}
-                </div>
-
-                {modules.map((mod) => {
-                  const isDone = mod.scriptStatus === 'completed';
-                  const isSelected = selectedStep5ModuleId === mod.id;
-                  
-                  return (
-                    <div 
-                      key={mod.id}
-                      onClick={() => isDone && handleSelectStep5Module(mod.id)}
-                      className={`text-left p-2.5 rounded-xl border transition flex flex-col gap-1 w-full shrink-0 cursor-pointer ${
-                        isSelected
-                          ? 'border-cyan-500/50 bg-cyan-500/10 ring-1 ring-cyan-500/30'
-                          : isDone
-                          ? 'border-emerald-500/30 bg-emerald-500/5 hover:bg-emerald-500/10' 
-                          : 'border-white/5 bg-white/5 opacity-50'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between w-full shrink-0">
-                        <span className="text-[10px] font-bold text-slate-400 font-mono tracking-wide">
-                          {mod.chapterIndex}
-                        </span>
-
-                        <div className="flex items-center gap-1">
-                          {isDone ? (
-                            <span className="text-[9px] bg-emerald-500/10 text-emerald-400 px-1.5 py-0.5 rounded font-mono font-medium flex items-center gap-0.5 border border-emerald-500/20">
-                              <Check className="w-2.5 h-2.5" /> {language === "en" ? "Script Ready" : "脚本就绪"}
-                            </span>
-                          ) : (
-                            <span className="text-[9px] bg-white/5 text-slate-500 px-1.5 py-0.5 rounded font-mono border border-white/5 italic">
-                              {language === "en" ? "Not Ready" : "未就绪"}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-
-                      <h5 className={`font-semibold text-xs leading-normal line-clamp-1 ${isSelected ? 'text-cyan-400' : isDone ? 'text-emerald-400' : 'text-slate-300'}`}>
-                        {mod.title}
-                      </h5>
-                    </div>
-                  );
-                })}
-
-                <div className="pt-2 shrink-0 border-t border-white/10 mt-auto">
-                  <button 
+              <ModuleSidebar
+                modules={modules}
+                selectedId={selectedStep5ModuleId}
+                onSelect={handleSelectStep5Module}
+                variant="build"
+                language={language}
+                builtMap={moduleAppCodes}
+                generatingModuleId={generatingModuleId}
+                footer={
+                  <button
                     onClick={() => setActiveStep(4)}
                     className="w-full text-center text-xs font-semibold py-2 bg-white/5 hover:bg-white/10 text-slate-300 rounded-xl block border border-white/10 transition cursor-pointer"
                   >
                     {language === "en" ? "⚙️ Back to Script Editing" : "⚙️ 返回编辑模拟器脚本"}
                   </button>
-                </div>
-              </div>
+                }
+              />
 
               {/* Right: Build controls and output */}
               <div className="flex-1 overflow-hidden z-10 w-full flex flex-col gap-3 min-h-0">
@@ -4752,7 +4668,8 @@ API地址：https://api.deepseek.com/chat/completions`}
                   </div>
 
                   <div className="flex-1 overflow-auto bg-[#0a0a0f] select-text w-full max-w-full flex flex-col">
-                    {isGeneratingApp ? (
+                    {/* 仅当当前选中的切片正在生成时才显示 spinner；其他切片的预览不受影响 */}
+                    {isGeneratingApp && selectedStep5ModuleId === generatingModuleId ? (
                       <div className="flex flex-col items-center justify-center flex-1 gap-4 text-cyan-500 animate-pulse py-12">
                         <Terminal className="w-10 h-10 animate-spin" />
                         <div className="text-center font-sans font-semibold text-sm">

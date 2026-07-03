@@ -3035,6 +3035,73 @@ async function callAIByProvider(provider, model, prompt, systemPrompt, maxTokens
   }
   return accumulated;
 }
+async function ensureCompleteHtml(provider, model, prompt, systemPrompt, initialHtml) {
+  let html = initialHtml;
+  const maxRounds = 8;
+  for (let round = 0; round < maxRounds; round++) {
+    const trimmed = html.trim();
+    if (/<\/html>\s*$/i.test(trimmed)) {
+      console.log(`\u2705 [ensureCompleteHtml] round ${round}: HTML \u5B8C\u6574\uFF08\u68C0\u6D4B\u5230 </html>\uFF09\uFF0C\u603B\u957F\u5EA6=${html.length}`);
+      break;
+    }
+    console.log(`\u{1F504} [ensureCompleteHtml] round ${round + 1}: HTML \u4E0D\u5B8C\u6574\uFF08\u65E0 </html>\uFF09\uFF0C\u5F53\u524D\u957F\u5EA6=${html.length}\uFF0C\u7EED\u5199...`);
+    const tail = html.slice(-400);
+    const continueMessages = [
+      { role: "system", content: systemPrompt },
+      { role: "user", content: prompt },
+      { role: "assistant", content: html },
+      {
+        role: "user",
+        content: `\u4F60\u7684 HTML \u4EE3\u7801\u8FD8\u6CA1\u5199\u5B8C\uFF0C\u7F3A\u5C11 </html> \u7ED3\u675F\u6807\u7B7E\u3002\u8BF7\u76F4\u63A5\u4ECE\u4EE5\u4E0B\u5185\u5BB9\u7ED3\u5C3E\u5904\u63A5\u7740\u8F93\u51FA\u5269\u4F59\u7684 HTML \u4EE3\u7801\u3002\u8981\u6C42\uFF1A
+1. \u4E0D\u8981\u91CD\u590D\u5DF2\u6709\u5185\u5BB9
+2. \u4E0D\u8981\u8F93\u51FA markdown \u4EE3\u7801\u5757\u6807\u8BB0\uFF08\u4E0D\u8981\u7528 \`\`\`\uFF09
+3. \u76F4\u63A5\u8F93\u51FA HTML \u6807\u7B7E
+4. \u8865\u5168\u5230 </html> \u7ED3\u675F
+
+\u5DF2\u6709\u5185\u5BB9\u7ED3\u5C3E\uFF1A
+...${tail}`
+      }
+    ];
+    const { apiKey, baseUrl } = await resolveCredentials(provider);
+    const chatUrl = getChatCompletionsUrl(provider, baseUrl);
+    let result;
+    try {
+      result = await streamChatCompletion({
+        url: chatUrl,
+        apiKey,
+        model,
+        messages: continueMessages,
+        maxTokens: 8e3,
+        jsonMode: false,
+        thinking: provider === "deepseek" ? "disabled" : void 0
+      });
+    } catch (err) {
+      console.warn(`\u26A0\uFE0F [ensureCompleteHtml] round ${round + 1} \u7EED\u5199\u5931\u8D25: ${err?.message || err}\uFF0C\u505C\u6B62\u7EED\u5199`);
+      break;
+    }
+    let continuation = result.content.trim();
+    continuation = continuation.replace(/^```(?:html|HTML)?\s*\n?/i, "").replace(/\n?\s*```$/i, "");
+    if (!continuation) {
+      console.warn(`\u26A0\uFE0F [ensureCompleteHtml] round ${round + 1}: \u7EED\u5199\u8FD4\u56DE\u7A7A\u5185\u5BB9\uFF0C\u505C\u6B62`);
+      break;
+    }
+    html = dedupeOverlap(html, continuation);
+    console.log(`[ensureCompleteHtml] round ${round + 1}: +${continuation.length} chars, \u603B\u957F\u5EA6=${html.length}, finish=${result.finishReason}`);
+  }
+  return html;
+}
+function dedupeOverlap(existing, continuation) {
+  if (!continuation) return existing;
+  const existingTail = existing.slice(-600);
+  const contHead = continuation.slice(0, 300);
+  for (let len = Math.min(contHead.length, existingTail.length); len > 15; len--) {
+    const overlap = contHead.slice(0, len);
+    if (existingTail.endsWith(overlap)) {
+      return existing + continuation.slice(len);
+    }
+  }
+  return existing + continuation;
+}
 function cleanCoveredChapters(covered, fallbackIndex) {
   if (!covered) return fallbackIndex || "1.1";
   let str = covered.replace(/[Cc]hapter|[Ss]ection|[Tt]opic|第|章|节|课/gi, "").replace(/[\s\uFEFF\xA0]+/g, "").trim();
@@ -3930,6 +3997,7 @@ ${scriptMarkdown}`;
     } else {
       console.log(`\u{1F504} [generate-app-code] mode=api provider=${appProvider} model=${appModel}`);
       outputText = await callAIByProvider(appProvider, appModel, promptText, systemInstruction, 32e3, false);
+      outputText = await ensureCompleteHtml(appProvider, appModel, promptText, systemInstruction, outputText);
     }
     let code = outputText.trim();
     code = code.replace(/^```(?:html|HTML)?\s*\n?/i, "");

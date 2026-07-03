@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { X, Settings, Info, RefreshCw, CheckCircle2, XCircle, Edit3, Save, Bot, Copy, ChevronDown, Play, History } from "lucide-react";
 import { useLanguage } from "../i18n/LanguageContext";
 import { ModelSelectorInline, type ModelSelection } from "./ModelSelector";
@@ -6,6 +6,16 @@ import { resolveDisplayedPrompt } from "../utils/debugPrompt";
 import { buildGenerationContextBlock, type OutputLanguage } from "../../generation-context";
 import { getProvider } from "../providers";
 import { getAvailableVars, renderPromptWithVars } from "./AIManagement";
+
+/** AI 调用元信息：来自后端 _meta.aiMeta，用于 STATUS 区详细展示 */
+export interface AiMetaInfo {
+  continuationRounds?: number;     // 续写轮次（含首轮，>=1）
+  elapsedMs?: number;              // 总耗时（毫秒）
+  promptTokens?: number;           // 累计 prompt tokens
+  completionTokens?: number;       // 累计 completion tokens
+  totalTokens?: number;            // 累计 total tokens
+  finishReason?: string | null;    // 最终 finishReason
+}
 
 interface ApiDebugDrawerProps {
   show: boolean;
@@ -25,10 +35,12 @@ interface ApiDebugDrawerProps {
   defaultUserPrompt: string;
   apiDebugInfo?: {
     status: "idle" | "calling" | "success" | "error";
+    model?: string;
     systemPrompt?: string;
     userPrompt?: string;
     rawResponse: string;
     timestamp: string;
+    aiMeta?: AiMetaInfo;
   };
   /** Codex 模式专用调试信息 */
   codexDebug?: {
@@ -73,6 +85,9 @@ const ApiDebugDrawer: React.FC<ApiDebugDrawerProps> = ({
   const [versionListOpen, setVersionListOpen] = useState(false);
   const [versionList, setVersionList] = useState<any[]>([]);
   const [versionListLoading, setVersionListLoading] = useState(false);
+  // calling 状态前端计时器（每秒刷新已等待时长）
+  const [callingElapsed, setCallingElapsed] = useState(0);
+  const callingStartRef = useRef<number | null>(null);
 
   // Load saved prompt from DB when drawer opens
   useEffect(() => {
@@ -231,7 +246,41 @@ const ApiDebugDrawer: React.FC<ApiDebugDrawerProps> = ({
     }
   }, [apiDebugInfo?.status, apiDebugInfo?.timestamp, isCodex]);
 
+  // calling 状态计时器：进入 calling 时记录开始时间并每秒刷新；离开 calling 时停止
+  useEffect(() => {
+    if (!isCodex && apiDebugInfo?.status === "calling") {
+      callingStartRef.current = Date.now();
+      setCallingElapsed(0);
+      const timer = setInterval(() => {
+        if (callingStartRef.current) {
+          setCallingElapsed(Math.floor((Date.now() - callingStartRef.current) / 1000));
+        }
+      }, 1000);
+      return () => clearInterval(timer);
+    } else {
+      callingStartRef.current = null;
+      setCallingElapsed(0);
+    }
+  }, [apiDebugInfo?.status, isCodex]);
+
   if (!show) return null;
+
+  // ── STATUS 增强辅助函数 ──
+  // token 数格式化：1234 → "1.2K", 12345 → "12.3K", 200 → "200"
+  const formatTokens = (n?: number): string => {
+    if (n == null) return "";
+    if (n < 1000) return String(n);
+    return `${(n / 1000).toFixed(1)}K`;
+  };
+  // 毫秒 → 可读时长：38000 → "38s", 65000 → "1m5s", 90000 → "1m30s"
+  const formatElapsed = (ms?: number): string => {
+    if (ms == null) return "";
+    const s = Math.round(ms / 1000);
+    if (s < 60) return `${s}s`;
+    const m = Math.floor(s / 60);
+    const rest = s % 60;
+    return rest === 0 ? `${m}m` : `${m}m${rest}s`;
+  };
 
   // Codex 模式状态
   const codexStatus = codexDebug?.runStatus || '';
@@ -241,15 +290,51 @@ const ApiDebugDrawer: React.FC<ApiDebugDrawerProps> = ({
 
   // API 模式状态
   const isCalling = !isCodex && apiDebugInfo?.status === "calling";
+  const apiMeta = apiDebugInfo?.aiMeta;
+  // 模型短名：去掉 provider 前缀，只保留 model 部分（如 "deepseek/deepseek-v4-flash" → "deepseek-v4-flash"）
+  const modelShort = (apiDebugInfo?.model || model || "").split("/").pop() || "";
+
+  // 拼接 STATUS 文本（API 模式）
+  const buildApiStatusText = (): string => {
+    if (isCalling) {
+      const parts = [language === "en" ? "AI Calling" : "AI 调用中"];
+      if (callingElapsed > 0) parts.push(`${callingElapsed}s`);
+      if (modelShort) parts.push(modelShort);
+      return parts.join(" · ");
+    }
+    if (lastCall) {
+      const head = lastCall.status === "success"
+        ? (language === "en" ? "✓ Success" : "✓ 成功")
+        : (language === "en" ? "✗ Failed" : "✗ 失败");
+      const parts = [head, lastCall.time];
+      // 成功且有 aiMeta：附加耗时/token/续写轮次
+      if (lastCall.status === "success" && apiMeta) {
+        const detail: string[] = [];
+        if (apiMeta.elapsedMs != null) detail.push(formatElapsed(apiMeta.elapsedMs));
+        if (apiMeta.totalTokens != null) {
+          detail.push(`${formatTokens(apiMeta.totalTokens)} tok`);
+        } else if (apiMeta.completionTokens != null) {
+          detail.push(`${formatTokens(apiMeta.completionTokens)} tok`);
+        }
+        if (apiMeta.continuationRounds != null && apiMeta.continuationRounds > 1) {
+          detail.push(language === "en" ? `cont ${apiMeta.continuationRounds}` : `续写 ${apiMeta.continuationRounds}`);
+        }
+        if (detail.length > 0) parts.push(detail.join(" | "));
+      }
+      // 失败且有 aiMeta 的 finishReason：附加原因
+      if (lastCall.status === "error" && apiMeta?.finishReason) {
+        parts.push(`finish=${apiMeta.finishReason}`);
+      }
+      return parts.join(" · ");
+    }
+    return language === "en" ? "Not called yet" : "尚未调用";
+  };
+
   const statusText = isCodex
     ? (isCodexRunning
         ? `${codexStatus}${codexDebug && codexDebug.runElapsed > 0 ? ` · ${codexDebug.runElapsed}s` : ''}`
         : isCodexDone ? (language === "en" ? "Done" : "完成") : isCodexFailed ? (language === "en" ? "Error" : "错误") : (language === "en" ? "Not started" : "未启动"))
-    : isCalling
-      ? (language === "en" ? "AI Calling..." : "AI 调用中")
-      : lastCall
-        ? `${lastCall.time} ${lastCall.status === "success" ? (language === "en" ? "✓ Success" : "✓ 成功") : (language === "en" ? "✗ Failed" : "✗ 失败")}`
-        : (language === "en" ? "Not called yet" : "尚未调用");
+    : buildApiStatusText();
 
   const statusIcon = isCodex
     ? (isCodexRunning ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : isCodexDone ? <CheckCircle2 className="w-3.5 h-3.5" /> : isCodexFailed ? <XCircle className="w-3.5 h-3.5" /> : <Info className="w-3.5 h-3.5" />)
