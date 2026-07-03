@@ -60,7 +60,7 @@ const CODEX_PRESET_SKILLS = [
   "$writing-skills",
 ];
 
-const getAvailableVars = (language: "zh" | "en") => [
+export const getAvailableVars = (language: "zh" | "en") => [
   { var: "{{bookTitle}}", desc: language === "en" ? "Book title" : "教材名称" },
   { var: "{{chapterTitle}}", desc: language === "en" ? "Slice title" : "切片标题" },
   { var: "{{chapterIndex}}", desc: language === "en" ? "Slice index" : "切片索引" },
@@ -68,6 +68,24 @@ const getAvailableVars = (language: "zh" | "en") => [
   { var: "{{scriptMarkdown}}", desc: language === "en" ? "Interactive script content" : "互动脚本内容" },
   { var: "{{extractedContent}}", desc: language === "en" ? "Textbook original text" : "教材原文" },
 ];
+
+/** 把 {{varName}} 渲染成紫色芯片样式，其他文本渲染成灰色 */
+export const renderPromptWithVars = (text: string) => {
+  const parts = text.split(/(\{\{[^}]+\}\})/g);
+  return parts.map((part, i) => {
+    if (/^\{\{[^}]+\}\}$/.test(part)) {
+      return (
+        <span
+          key={i}
+          className="px-1 py-0 rounded text-[11px] font-mono font-semibold bg-purple-500/25 text-purple-300 border border-purple-500/30 whitespace-nowrap"
+        >
+          {part}
+        </span>
+      );
+    }
+    return <span key={i} className="text-slate-300">{part}</span>;
+  });
+};
 
 // ==================== 3 AI Entry Points ====================
 type AIEntryKey = "smart-split" | "script-gen" | "app-code" | "codex-build";
@@ -662,23 +680,6 @@ export function PromptTab({ language }: { language: "zh" | "en" }) {
     if (!editingPrompt) return;
     const current = editingPrompt.userPromptTemplate || "";
     setEditingPrompt({ ...editingPrompt, userPromptTemplate: current + variable });
-  };
-
-  const renderPromptWithVars = (text: string) => {
-    const parts = text.split(/(\{\{[^}]+\}\})/g);
-    return parts.map((part, i) => {
-      if (/^\{\{[^}]+\}\}$/.test(part)) {
-        return (
-          <span
-            key={i}
-            className="px-1 py-0 rounded text-[11px] font-mono font-semibold bg-purple-500/25 text-purple-300 border border-purple-500/30 whitespace-nowrap"
-          >
-            {part}
-          </span>
-        );
-      }
-      return <span key={i} className="text-slate-300">{part}</span>;
-    });
   };
 
   const c = colorMap[currentEntry.color];

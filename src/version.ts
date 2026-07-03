@@ -12,7 +12,7 @@
 // 由 vite.config.ts 的 define 注入；tsc --noEmit 时声明可见
 declare const __BUILD_TIME__: string | undefined;
 
-export const APP_VERSION = "1.3.10";
+export const APP_VERSION = "1.3.11";
 // 构建时自动注入；兜底用于非 Vite 环境（如纯 tsc）
 export const VERSION_UPDATED_AT =
   typeof __BUILD_TIME__ !== "undefined"
@@ -46,6 +46,20 @@ export interface VersionEntry {
  * 版本历史（最新在前）
  */
 export const VERSION_HISTORY: VersionEntry[] = [
+  {
+    version: "1.3.11",
+    updatedAt: "",
+    gitCommit: "",
+    note: "",
+    changes: [
+      "统一三个 AI 节点的 setting 入口位置到按钮右侧：Slice 两处（首次切片、重新切片）的 Setting 齿轮从左侧移到 AI 按钮右侧，与 Script/Build 节点保持一致。",
+      "ApiDebugDrawer 新增全局生成上下文（Global Generation Context）只读显示区块，通过 buildGenerationContextBlock 拼出实际注入 System Prompt 的文本；Slice 节点显示跳过 audience 的小字说明。",
+      "ApiDebugDrawer 结构重构：Calling Model 改为可折叠（默认收起，只显示 Provider / model 摘要）；Global Context + System Prompt + User Prompt + Note 归入同一个 Prompt Configuration 容器，组头显示 Edit/Save/Cancel 操作按钮。",
+      "ApiDebugDrawer 底部 Footer 从 Edit Prompt + Prompt Mgmt 改为单个执行按钮（执行切片/生成脚本/构建应用/启动 Codex 构建），点击后关闭抽屉并触发对应 onExecute 回调。",
+      "Prompt Configuration 容器高度自适应：移除 Global Context/System Prompt/User Prompt 的 max-h 限制，内容自然撑开。",
+      "User Prompt 编辑时支持变量标签：复用 AIManagement 的双层叠加方案（透明 textarea + 高亮渲染层 + 变量按钮），getAvailableVars 和 renderPromptWithVars 从 AIManagement 导出供 ApiDebugDrawer 复用。"
+    ]
+  },
   {
     version: "1.3.10",
     updatedAt: "2026-07-02 19:19:39",

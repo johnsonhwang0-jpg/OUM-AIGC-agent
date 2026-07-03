@@ -3184,14 +3184,6 @@ ${script.conclusion}
                 </div>
               )}
 
-              <button 
-                onClick={() => setShowSliceSettings(true)}
-                className="p-2.5 rounded-xl transition cursor-pointer bg-white/5 text-slate-400 hover:bg-white/10 border border-white/10"
-                title={language === "en" ? "Slice Settings" : "切片设置"}
-              >
-                <Settings className="w-4 h-4" />
-              </button>
-
               <button
                 type="button"
                 onClick={() => handleSplitBook(false)}
@@ -3211,6 +3203,14 @@ ${script.conclusion}
                         {language === "en" ? "Smart Content Slicing" : "教材内容智能切片"}
                       </>
                     )}
+              </button>
+
+              <button
+                onClick={() => setShowSliceSettings(true)}
+                className="p-2.5 rounded-xl transition cursor-pointer bg-white/5 text-slate-400 hover:bg-white/10 border border-white/10"
+                title={language === "en" ? "Slice Settings" : "切片设置"}
+              >
+                <Settings className="w-4 h-4" />
               </button>
             </div>
           </div>
@@ -3302,15 +3302,6 @@ ${script.conclusion}
                   </button>
 
                   <button
-                    onClick={() => setShowSliceSettings(true)}
-                    disabled={isProjectLocked}
-                    className="p-2.5 rounded-xl transition cursor-pointer bg-white/5 text-slate-400 hover:bg-white/10 border border-white/10 disabled:opacity-40 disabled:cursor-not-allowed"
-                    title={language === "en" ? "Slice Settings" : "切片设置"}
-                  >
-                    <Settings className="w-4 h-4" />
-                  </button>
-
-                  <button
                     onClick={() => handleSplitBook(true)}
                     type="button"
                     disabled={isParsing || !bookContentText.trim() || isProjectLocked}
@@ -3322,6 +3313,15 @@ ${script.conclusion}
                   >
                     <Sparkles className={`w-4 h-4 ${isParsing ? 'animate-spin' : ''}`} />
                     {isParsing ? (language === "en" ? 'AI Parsing...' : 'AI 解析中...') : (language === "en" ? '✨ AI Re-slice' : '✨ AI 重新切片')}
+                  </button>
+
+                  <button
+                    onClick={() => setShowSliceSettings(true)}
+                    disabled={isProjectLocked}
+                    className="p-2.5 rounded-xl transition cursor-pointer bg-white/5 text-slate-400 hover:bg-white/10 border border-white/10 disabled:opacity-40 disabled:cursor-not-allowed"
+                    title={language === "en" ? "Slice Settings" : "切片设置"}
+                  >
+                    <Settings className="w-4 h-4" />
                   </button>
                 </div>
               </div>
@@ -4292,6 +4292,7 @@ API地址：https://api.deepseek.com/chat/completions`}
             defaultSystemPrompt={sliceSystemPrompt}
             defaultUserPrompt={sliceUserPromptTemplate}
             apiDebugInfo={apiDebugInfo}
+            onExecute={() => handleSplitBook(false)}
           />
 
           {/* Script Generation AI Config Drawer */}
@@ -4308,6 +4309,7 @@ API地址：https://api.deepseek.com/chat/completions`}
             defaultSystemPrompt={simulationBlueprintSystemPrompt}
             defaultUserPrompt=""
             apiDebugInfo={apiDebugInfo}
+            onExecute={() => activeModule && handleGenerateScript(activeModule.id)}
           />
 
           {/* App Generation AI Config Drawer */}
@@ -4324,6 +4326,7 @@ API地址：https://api.deepseek.com/chat/completions`}
             defaultSystemPrompt={appApiDebugInfo.systemPrompt}
             defaultUserPrompt={appApiDebugInfo.userPrompt}
             apiDebugInfo={appApiDebugInfo}
+            onExecute={() => handleGenerateFinalApp()}
           />
 
           {/* Codex Debug & Prompt Drawer（仅 codex 模式） */}
@@ -4347,6 +4350,7 @@ API地址：https://api.deepseek.com/chat/completions`}
               artifactName: codexArtifactName,
               rawResponse: lastCodexRaw,
             }}
+            onExecute={() => handleGenerateFinalApp()}
           />
 
           {/* Step 5 View: App Building from selected slice */}
