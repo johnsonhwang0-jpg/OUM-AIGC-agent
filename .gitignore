@@ -1,6 +1,9 @@
 node_modules
 .DS_Store
 
+# 构建产物
+dist/
+
 # 环境变量 / 凭据（任何 .env 变体都忽略）
 .env
 .env.*
@@ -21,6 +24,15 @@ codex-config.json
 # 用户数据
 uploads/
 demovideo/
+
+# Python 本地运行环境 / 缓存
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
 
 # IDE / 系统
 .vscode/

@@ -270,6 +270,9 @@ async function initDatabase() {
       defaultSandbox TEXT NOT NULL DEFAULT 'read-only',
       defaultTimeoutSeconds INTEGER NOT NULL DEFAULT 120,
       defaultSkills TEXT NOT NULL DEFAULT '',
+      defaultModel TEXT NOT NULL DEFAULT 'gpt-5.5',
+      defaultReasoningEffort TEXT NOT NULL DEFAULT 'medium',
+      fastMode INTEGER NOT NULL DEFAULT 0,
       createdAt TEXT NOT NULL,
       updatedAt TEXT NOT NULL
     )
@@ -346,6 +349,12 @@ async function initDatabase() {
       )
     `);
     setSchemaVersion(database, 5);
+  }
+  if (currentVersion < 6) {
+    safeAlter(database, `ALTER TABLE codex_configs ADD COLUMN defaultModel TEXT NOT NULL DEFAULT 'gpt-5.5'`, "codex_configs.defaultModel");
+    safeAlter(database, `ALTER TABLE codex_configs ADD COLUMN defaultReasoningEffort TEXT NOT NULL DEFAULT 'medium'`, "codex_configs.defaultReasoningEffort");
+    safeAlter(database, `ALTER TABLE codex_configs ADD COLUMN fastMode INTEGER NOT NULL DEFAULT 0`, "codex_configs.fastMode");
+    setSchemaVersion(database, 6);
   }
   saveDatabase(database);
   return database;
@@ -1053,7 +1062,7 @@ async function deleteApiKey(id) {
 async function getCodexConfig() {
   const database = await getDatabase();
   const result = database.exec(
-    `SELECT id, token, defaultSandbox, defaultTimeoutSeconds, defaultSkills, createdAt, updatedAt FROM codex_configs WHERE id = ?`,
+    `SELECT id, token, defaultSandbox, defaultTimeoutSeconds, defaultSkills, defaultModel, defaultReasoningEffort, fastMode, createdAt, updatedAt FROM codex_configs WHERE id = ?`,
     [CODEX_CONFIG_ID]
   );
   if (result.length === 0 || result[0].values.length === 0) return null;
@@ -1064,8 +1073,11 @@ async function getCodexConfig() {
     defaultSandbox: row[2],
     defaultTimeoutSeconds: row[3],
     defaultSkills: row[4],
-    createdAt: row[5],
-    updatedAt: row[6]
+    defaultModel: row[5],
+    defaultReasoningEffort: row[6],
+    fastMode: row[7] === 1,
+    createdAt: row[8],
+    updatedAt: row[9]
   };
 }
 async function upsertCodexConfig(data) {
@@ -1074,8 +1086,8 @@ async function upsertCodexConfig(data) {
   const existing = await getCodexConfig();
   if (existing) {
     database.run(
-      `UPDATE codex_configs SET token=?, defaultSandbox=?, defaultTimeoutSeconds=?, defaultSkills=?, updatedAt=? WHERE id=?`,
-      [data.token, data.defaultSandbox, data.defaultTimeoutSeconds, data.defaultSkills, now, CODEX_CONFIG_ID]
+      `UPDATE codex_configs SET token=?, defaultSandbox=?, defaultTimeoutSeconds=?, defaultSkills=?, defaultModel=?, defaultReasoningEffort=?, fastMode=?, updatedAt=? WHERE id=?`,
+      [data.token, data.defaultSandbox, data.defaultTimeoutSeconds, data.defaultSkills, data.defaultModel, data.defaultReasoningEffort, data.fastMode ? 1 : 0, now, CODEX_CONFIG_ID]
     );
     saveDatabase(database);
     return {
@@ -1084,12 +1096,15 @@ async function upsertCodexConfig(data) {
       defaultSandbox: data.defaultSandbox,
       defaultTimeoutSeconds: data.defaultTimeoutSeconds,
       defaultSkills: data.defaultSkills,
+      defaultModel: data.defaultModel,
+      defaultReasoningEffort: data.defaultReasoningEffort,
+      fastMode: data.fastMode,
       updatedAt: now
     };
   }
   database.run(
-    `INSERT INTO codex_configs (id, token, defaultSandbox, defaultTimeoutSeconds, defaultSkills, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    [CODEX_CONFIG_ID, data.token, data.defaultSandbox, data.defaultTimeoutSeconds, data.defaultSkills, now, now]
+    `INSERT INTO codex_configs (id, token, defaultSandbox, defaultTimeoutSeconds, defaultSkills, defaultModel, defaultReasoningEffort, fastMode, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [CODEX_CONFIG_ID, data.token, data.defaultSandbox, data.defaultTimeoutSeconds, data.defaultSkills, data.defaultModel, data.defaultReasoningEffort, data.fastMode ? 1 : 0, now, now]
   );
   saveDatabase(database);
   return {
@@ -1098,6 +1113,9 @@ async function upsertCodexConfig(data) {
     defaultSandbox: data.defaultSandbox,
     defaultTimeoutSeconds: data.defaultTimeoutSeconds,
     defaultSkills: data.defaultSkills,
+    defaultModel: data.defaultModel,
+    defaultReasoningEffort: data.defaultReasoningEffort,
+    fastMode: data.fastMode,
     createdAt: now,
     updatedAt: now
   };
@@ -1316,7 +1334,7 @@ var init_database = __esm({
     db = null;
     DB_PATH = import_path.default.join(process.cwd(), "booktogame.db");
     DB_BACKUP_DIR = import_path.default.join(process.cwd(), ".db-backups");
-    CURRENT_SCHEMA_VERSION = 4;
+    CURRENT_SCHEMA_VERSION = 6;
     CODEX_CONFIG_ID = "codex-default";
   }
 });
@@ -1327,6 +1345,73 @@ var import_path2 = __toESM(require("path"), 1);
 var import_child_process = require("child_process");
 var import_dotenv = __toESM(require("dotenv"), 1);
 var import_vite = require("vite");
+
+// http-socket-guard.ts
+var import_node_events = require("node:events");
+var guardedSockets = /* @__PURE__ */ new WeakSet();
+function isSocketError(error) {
+  return error instanceof Error && "code" in error;
+}
+function handleSocketError(error) {
+  if (isSocketError(error) && (error.code === "EPIPE" || error.code === "ECONNRESET")) {
+    return;
+  }
+  throw error instanceof Error ? error : new Error(String(error));
+}
+function guardSocket(socket) {
+  if (guardedSockets.has(socket)) {
+    return;
+  }
+  socket.on("error", handleSocketError);
+  guardedSockets.add(socket);
+}
+function installHttpSocketErrorHandlers(server) {
+  server.on("connection", (socket) => {
+    if (socket instanceof import_node_events.EventEmitter) {
+      guardSocket(socket);
+    }
+  });
+}
+
+// stdio-guard.ts
+var guardedStreams = /* @__PURE__ */ new WeakSet();
+var guardedProcesses = /* @__PURE__ */ new WeakSet();
+function isPipeError(error) {
+  return error instanceof Error && "code" in error;
+}
+function isIgnorablePipeError(error) {
+  return isPipeError(error) && (error.code === "EPIPE" || error.code === "ECONNRESET");
+}
+function handleStdioError(error) {
+  if (isIgnorablePipeError(error)) {
+    return;
+  }
+  throw error instanceof Error ? error : new Error(String(error));
+}
+function guardStream(stream) {
+  if (!stream || guardedStreams.has(stream)) {
+    return;
+  }
+  stream.on("error", handleStdioError);
+  guardedStreams.add(stream);
+}
+function installStdioErrorHandlers(streams = {}) {
+  guardStream(streams.stdout ?? process.stdout);
+  guardStream(streams.stderr ?? process.stderr);
+  installProcessPipeErrorHandler();
+}
+function installProcessPipeErrorHandler(processEvents = process) {
+  if (guardedProcesses.has(processEvents)) {
+    return;
+  }
+  processEvents.on("uncaughtException", (error) => {
+    if (isIgnorablePipeError(error)) {
+      return;
+    }
+    throw error instanceof Error ? error : new Error(String(error));
+  });
+  guardedProcesses.add(processEvents);
+}
 
 // ai-stream.ts
 function getErrorMessage(raw) {
@@ -1428,6 +1513,82 @@ function applyPromptTemplate(template, variables) {
     const escapedKey = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     return result.replace(new RegExp(`\\{\\{${escapedKey}\\}\\}|\\{${escapedKey}\\}`, "g"), value);
   }, template);
+}
+
+// codex-api.ts
+var DEFAULT_MODEL = "gpt-5.5";
+var DEFAULT_REASONING_EFFORT = "medium";
+var ALLOWED_REASONING_EFFORTS = /* @__PURE__ */ new Set(["low", "medium", "high", "xhigh"]);
+function normalizeCodexConfig(config) {
+  const rawReasoningEffort = String(config?.defaultReasoningEffort || DEFAULT_REASONING_EFFORT).trim().toLowerCase();
+  const reasoningEffort = ALLOWED_REASONING_EFFORTS.has(rawReasoningEffort) ? rawReasoningEffort : DEFAULT_REASONING_EFFORT;
+  const rawModel = String(config?.defaultModel || "").trim();
+  return {
+    defaultSandbox: config?.defaultSandbox === "workspace-write" ? "workspace-write" : "read-only",
+    defaultTimeoutSeconds: Math.min(1800, Math.max(30, Number(config?.defaultTimeoutSeconds) || 120)),
+    defaultSkills: typeof config?.defaultSkills === "string" ? config.defaultSkills : "",
+    defaultModel: rawModel || DEFAULT_MODEL,
+    defaultReasoningEffort: reasoningEffort,
+    fastMode: config?.fastMode === true
+  };
+}
+function buildCodexRunRequestBody(prompt, config) {
+  const normalized = normalizeCodexConfig(config);
+  return {
+    prompt,
+    sandbox: normalized.defaultSandbox,
+    timeout_seconds: normalized.defaultTimeoutSeconds,
+    model: normalized.defaultModel,
+    reasoning_effort: normalized.defaultReasoningEffort,
+    fast_mode: normalized.fastMode
+  };
+}
+
+// logging.ts
+function countJsonArray(raw) {
+  if (!raw) return 0;
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.length : 0;
+  } catch {
+    return 0;
+  }
+}
+function summarizeProjectForLog(project) {
+  if (!project) return null;
+  return {
+    id: project.id,
+    name: project.name,
+    pdfFileName: project.pdfFileName,
+    hasPdfData: !!project.pdfData,
+    bookTitle: project.bookTitle,
+    bookContentTextLength: project.bookContentText?.length || 0,
+    directoryItemsLength: project.directoryItems?.length || 0,
+    directoryItemCount: countJsonArray(project.directoryItems),
+    modulesLength: project.modules?.length || 0,
+    moduleCount: countJsonArray(project.modules),
+    aiMetaLength: project.aiMeta?.length || 0,
+    rawBlueprintDataLength: project.rawBlueprintData?.length || 0,
+    executionMode: project.executionMode,
+    pdfPageOffset: project.pdfPageOffset,
+    createdAt: project.createdAt,
+    updatedAt: project.updatedAt
+  };
+}
+function formatProjectSummaryForLog(project) {
+  const summary = summarizeProjectForLog(project);
+  if (!summary) return "not_found";
+  return [
+    `id=${summary.id || ""}`,
+    `name=${JSON.stringify(summary.name || "")}`,
+    `pdf=${summary.hasPdfData ? "yes" : "no"}`,
+    `bookText=${summary.bookContentTextLength}`,
+    `directory=${summary.directoryItemCount}/${summary.directoryItemsLength}`,
+    `modules=${summary.moduleCount}/${summary.modulesLength}`,
+    `aiMeta=${summary.aiMetaLength}`,
+    `rawBlueprint=${summary.rawBlueprintDataLength}`,
+    `offset=${summary.pdfPageOffset ?? 0}`
+  ].join(" ");
 }
 
 // server.ts
@@ -2333,6 +2494,7 @@ async function getJobSnapshot(jobId) {
 }
 
 // server.ts
+installStdioErrorHandlers();
 var SERVER_VERSION = "v1.2.1-stage-serial";
 import_dotenv.default.config();
 var app = (0, import_express.default)();
@@ -2386,9 +2548,8 @@ async function callCodexRun(promptText, systemInstruction) {
   const fullPrompt = `${skillsPrefix}${systemInstruction}
 
 ${promptText}${outputConstraint}`;
-  const sandbox = cfg.defaultSandbox === "workspace-write" ? "workspace-write" : "read-only";
-  const timeoutSeconds = Math.min(1800, Math.max(30, cfg.defaultTimeoutSeconds || 120));
-  console.log(`\u{1F504} [callCodexRun] sandbox=${sandbox} timeout=${timeoutSeconds}s skills=${skillsArr.length}`);
+  const normalizedCfg = normalizeCodexConfig(cfg);
+  console.log(`\u{1F504} [callCodexRun] sandbox=${normalizedCfg.defaultSandbox} timeout=${normalizedCfg.defaultTimeoutSeconds}s model=${normalizedCfg.defaultModel} reasoning=${normalizedCfg.defaultReasoningEffort} fast=${normalizedCfg.fastMode} skills=${skillsArr.length}`);
   const createRes = await fetch(`${CODEX_API_BASE_URL}/runs`, {
     method: "POST",
     headers: {
@@ -2396,11 +2557,7 @@ ${promptText}${outputConstraint}`;
       "Content-Type": "application/json",
       "Accept": "application/json"
     },
-    body: JSON.stringify({
-      prompt: fullPrompt,
-      sandbox,
-      timeout_seconds: timeoutSeconds
-    })
+    body: JSON.stringify(buildCodexRunRequestBody(fullPrompt, normalizedCfg))
   });
   if (!createRes.ok) {
     const errText = await createRes.text();
@@ -2413,7 +2570,7 @@ ${promptText}${outputConstraint}`;
   }
   console.log(`\u2705 [callCodexRun] run created: ${runId}`);
   const pollIntervalMs = 3e3;
-  const pollMaxMs = (timeoutSeconds + 60) * 1e3;
+  const pollMaxMs = (normalizedCfg.defaultTimeoutSeconds + 60) * 1e3;
   const startedAt = Date.now();
   let lastStatus = "queued";
   while (Date.now() - startedAt < pollMaxMs) {
@@ -2472,9 +2629,9 @@ async function startCodexRun(promptText, systemInstruction) {
     throw new Error("Codex \u672A\u914D\u7F6E\uFF1A\u8BF7\u5728 Setting \u2192 AI \u8C03\u7528 \u2192 Codex CLI \u4E2D\u914D\u7F6E Token");
   }
   const fullPrompt = buildCodexPrompt(systemInstruction, promptText, cfg);
-  const sandbox = cfg.defaultSandbox === "workspace-write" ? "workspace-write" : "read-only";
-  const timeoutSeconds = Math.min(1800, Math.max(30, cfg.defaultTimeoutSeconds || 120));
-  console.log(`\u{1F504} [startCodexRun] sandbox=${sandbox} timeout=${timeoutSeconds}s`);
+  const normalizedCfg = normalizeCodexConfig(cfg);
+  const runBody = buildCodexRunRequestBody(fullPrompt, normalizedCfg);
+  console.log(`\u{1F504} [startCodexRun] sandbox=${runBody.sandbox} timeout=${runBody.timeout_seconds}s model=${runBody.model} reasoning=${runBody.reasoning_effort} fast=${runBody.fast_mode}`);
   const createRes = await fetch(`${CODEX_API_BASE_URL}/runs`, {
     method: "POST",
     headers: {
@@ -2482,7 +2639,7 @@ async function startCodexRun(promptText, systemInstruction) {
       "Content-Type": "application/json",
       "Accept": "application/json"
     },
-    body: JSON.stringify({ prompt: fullPrompt, sandbox, timeout_seconds: timeoutSeconds })
+    body: JSON.stringify(runBody)
   });
   if (!createRes.ok) {
     const errText = await createRes.text();
@@ -2494,7 +2651,14 @@ async function startCodexRun(promptText, systemInstruction) {
     throw new Error(`Codex create run returned no id: ${JSON.stringify(createData).slice(0, 300)}`);
   }
   console.log(`\u2705 [startCodexRun] run created: ${runId}`);
-  return { runId, sandbox, timeoutSeconds };
+  return {
+    runId,
+    sandbox: runBody.sandbox,
+    timeoutSeconds: runBody.timeout_seconds,
+    model: runBody.model,
+    reasoningEffort: runBody.reasoning_effort,
+    fastMode: runBody.fast_mode
+  };
 }
 async function pollCodexRun(runId) {
   const cfg = await getCodexConfig();
@@ -2537,7 +2701,7 @@ async function getCodexRunResult(runId) {
     if (artifactsRes.ok) {
       const artifactsData = await artifactsRes.json();
       const artifacts = artifactsData.artifacts || [];
-      const htmlArtifact = artifacts.find((a) => /\.html$/i.test(a.name)) || artifacts.find((a) => /index/i.test(a.name));
+      const htmlArtifact = artifacts.find((a) => /\.html?$/i.test(a.name)) || artifacts.find((a) => /index/i.test(a.name));
       if (htmlArtifact) {
         const dlRes = await fetch(`${CODEX_API_BASE_URL}/runs/${runId}/artifacts/${htmlArtifact.id}/download`, {
           headers: { "Authorization": `Bearer ${cfg.token}` }
@@ -2763,7 +2927,7 @@ app.get("/api/projects/:id", async (req, res) => {
   try {
     console.log("\u{1F4E5} GET /api/projects/:id called:", req.params.id);
     const project = await getProject(req.params.id);
-    console.log("\u{1F4CB} Project found:", project ? "yes" : "no", project);
+    console.log(`\u{1F4CB} Project found: ${project ? "yes" : "no"} ${formatProjectSummaryForLog(project)}`);
     if (!project) {
       return res.status(404).json({ error: "Project not found" });
     }
@@ -3605,11 +3769,14 @@ DELIVERABLE: Write the complete HTML game to output/index.html. Do not output HT
       bookTitle: bookTitle || "",
       chapterTitle: chapterTitle || ""
     }) : defaultPromptText;
-    const { runId, sandbox, timeoutSeconds } = await startCodexRun(promptText, systemInstruction);
+    const { runId, sandbox, timeoutSeconds, model, reasoningEffort, fastMode } = await startCodexRun(promptText, systemInstruction);
     res.json({
       runId,
       sandbox,
       timeoutSeconds,
+      model,
+      reasoningEffort,
+      fastMode,
       status: "queued",
       // 返回实际使用的 prompt 摘要供前端 Debug 面板显示
       systemPromptUsed: systemInstruction.slice(0, 500),
@@ -4644,18 +4811,26 @@ async function startServer() {
   });
   app.put("/api/codex-config", async (req, res) => {
     try {
-      const { token, defaultSandbox, defaultTimeoutSeconds, defaultSkills } = req.body || {};
+      const { token, defaultSandbox, defaultTimeoutSeconds, defaultSkills, defaultModel, defaultReasoningEffort, fastMode } = req.body || {};
       if (!token || typeof token !== "string") {
         return res.status(400).json({ error: "token \u662F\u5FC5\u586B\u9879" });
       }
-      const sandbox = defaultSandbox === "workspace-write" ? "workspace-write" : "read-only";
-      const timeout = Math.max(30, Math.min(1800, Number(defaultTimeoutSeconds) || 120));
-      const skills = typeof defaultSkills === "string" ? defaultSkills : "";
+      const normalized = normalizeCodexConfig({
+        defaultSandbox,
+        defaultTimeoutSeconds,
+        defaultSkills,
+        defaultModel,
+        defaultReasoningEffort,
+        fastMode
+      });
       const saved = await upsertCodexConfig({
         token,
-        defaultSandbox: sandbox,
-        defaultTimeoutSeconds: timeout,
-        defaultSkills: skills
+        defaultSandbox: normalized.defaultSandbox,
+        defaultTimeoutSeconds: normalized.defaultTimeoutSeconds,
+        defaultSkills: normalized.defaultSkills,
+        defaultModel: normalized.defaultModel,
+        defaultReasoningEffort: normalized.defaultReasoningEffort,
+        fastMode: normalized.fastMode
       });
       res.json(saved);
     } catch (error) {
@@ -4882,9 +5057,10 @@ data: ${JSON.stringify(snapshot)}
   if (staleCount > 0) {
     console.log(`\u{1F9F9} \u5DF2\u6E05\u7406 ${staleCount} \u4E2A\u50F5\u5C38\u81EA\u52A8\u5316\u4EFB\u52A1\uFF08running \u2192 failed\uFF09`);
   }
-  app.listen(PORT, "0.0.0.0", () => {
+  const server = app.listen(PORT, "0.0.0.0", () => {
     console.log(`\u{1F680} Full-stack Book-to-Game server running on http://0.0.0.0:${PORT} [${SERVER_VERSION}]`);
   });
+  installHttpSocketErrorHandlers(server);
 }
 startServer();
 //# sourceMappingURL=server.cjs.map

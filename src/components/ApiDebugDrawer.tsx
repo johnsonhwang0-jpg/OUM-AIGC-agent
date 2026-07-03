@@ -29,6 +29,9 @@ interface ApiDebugDrawerProps {
     runId: string;
     runStatus: string;
     runElapsed: number;
+    model?: string;
+    reasoningEffort?: string;
+    fastMode?: boolean;
     events: any[];
     artifacts: any[];
     artifactName: string;
@@ -234,6 +237,27 @@ const ApiDebugDrawer: React.FC<ApiDebugDrawerProps> = ({
                 >
                   <Copy className="w-3 h-3" />
                 </button>
+              </div>
+            </div>
+          )}
+
+          {/* Codex Run Params - 仅 Codex 模式 */}
+          {isCodex && codexDebug && (codexDebug.model || codexDebug.reasoningEffort) && (
+            <div className="space-y-2">
+              <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">{language === "en" ? "Run Params" : "运行参数"}</label>
+              <div className="grid grid-cols-3 gap-2">
+                <div className="bg-[#050508] border border-white/10 rounded-lg p-2 min-w-0">
+                  <div className="text-[9px] text-slate-600 mb-1">model</div>
+                  <div className="text-[10px] font-mono text-emerald-300 truncate">{codexDebug.model || "-"}</div>
+                </div>
+                <div className="bg-[#050508] border border-white/10 rounded-lg p-2 min-w-0">
+                  <div className="text-[9px] text-slate-600 mb-1">reasoning</div>
+                  <div className="text-[10px] font-mono text-emerald-300 truncate">{codexDebug.reasoningEffort || "-"}</div>
+                </div>
+                <div className="bg-[#050508] border border-white/10 rounded-lg p-2 min-w-0">
+                  <div className="text-[9px] text-slate-600 mb-1">fast</div>
+                  <div className="text-[10px] font-mono text-emerald-300">{codexDebug.fastMode ? "on" : "off"}</div>
+                </div>
               </div>
             </div>
           )}
