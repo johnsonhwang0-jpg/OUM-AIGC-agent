@@ -1,8 +1,9 @@
 import { useState, useEffect } from "react";
-import { ArrowLeft, Plus, Trash2, X, Copy, Cpu, Edit3, Check } from "lucide-react";
+import { ArrowLeft, Plus, Trash2, X, Copy, Cpu, Edit3, Check, Languages, Users, Save, ChevronDown } from "lucide-react";
 import { useLanguage } from "../i18n/LanguageContext";
 import { PROVIDERS } from "../providers";
-import { loadStoredSelection, ModelSelectorInline, type ModelSelection } from "./ModelSelector";
+import { bootstrapModelSelections, loadStoredSelection, ModelSelectorInline, type ModelSelection } from "./ModelSelector";
+import { buildGenerationContextBlock, type OutputLanguage } from "../../generation-context";
 
 interface PromptTemplate {
   id: string;
@@ -14,6 +15,13 @@ interface PromptTemplate {
   note: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+interface AudienceProfile {
+  id: string;
+  description: string;
+  createdAt: string;
+  lastUsedAt: string;
 }
 
 // API Key（provider 级别），与后端 database.ts ApiKey 对应
@@ -55,7 +63,7 @@ const CODEX_PRESET_SKILLS = [
   "$writing-skills",
 ];
 
-const getAvailableVars = (language: "zh" | "en") => [
+export const getAvailableVars = (language: "zh" | "en") => [
   { var: "{{bookTitle}}", desc: language === "en" ? "Book title" : "教材名称" },
   { var: "{{chapterTitle}}", desc: language === "en" ? "Slice title" : "切片标题" },
   { var: "{{chapterIndex}}", desc: language === "en" ? "Slice index" : "切片索引" },
@@ -63,6 +71,24 @@ const getAvailableVars = (language: "zh" | "en") => [
   { var: "{{scriptMarkdown}}", desc: language === "en" ? "Interactive script content" : "互动脚本内容" },
   { var: "{{extractedContent}}", desc: language === "en" ? "Textbook original text" : "教材原文" },
 ];
+
+/** 把 {{varName}} 渲染成紫色芯片样式，其他文本渲染成灰色 */
+export const renderPromptWithVars = (text: string) => {
+  const parts = text.split(/(\{\{[^}]+\}\})/g);
+  return parts.map((part, i) => {
+    if (/^\{\{[^}]+\}\}$/.test(part)) {
+      return (
+        <span
+          key={i}
+          className="px-1 py-0 rounded text-[11px] font-mono font-semibold bg-purple-500/25 text-purple-300 border border-purple-500/30 whitespace-nowrap"
+        >
+          {part}
+        </span>
+      );
+    }
+    return <span key={i} className="text-slate-300">{part}</span>;
+  });
+};
 
 // ==================== 3 AI Entry Points ====================
 type AIEntryKey = "smart-split" | "script-gen" | "app-code" | "codex-build";
@@ -133,7 +159,7 @@ const MAIN_GROUPS: {
   {
     key: "slice",
     labelZh: "切片",
-    labelEn: "Slice",
+    labelEn: "Slicing",
     icon: "📄",
     color: "cyan",
     entries: ["smart-split"],
@@ -434,6 +460,12 @@ export function PromptTab({ language }: { language: "zh" | "en" }) {
   const [showEditModal, setShowEditModal] = useState(false);
   const [editingPrompt, setEditingPrompt] = useState<Partial<PromptTemplate> | null>(null);
   const [loading, setLoading] = useState(false);
+  const [outputLanguage, setOutputLanguage] = useState<OutputLanguage>("zh-CN");
+  const [audienceDesc, setAudienceDesc] = useState("");
+  const [audienceProfiles, setAudienceProfiles] = useState<AudienceProfile[]>([]);
+  const [settingsSaving, setSettingsSaving] = useState(false);
+  const [settingsSaved, setSettingsSaved] = useState(false);
+  const [generationSettingsExpanded, setGenerationSettingsExpanded] = useState(false);
 
   const currentEntry = AI_ENTRIES.find(e => e.key === selectedEntry)!;
   const currentGroup = MAIN_GROUPS.find(g => g.entries.includes(selectedEntry))!;
@@ -445,6 +477,58 @@ export function PromptTab({ language }: { language: "zh" | "en" }) {
   };
 
   const t = (zh: string, en: string) => language === "en" ? en : zh;
+
+  const loadGenerationSettings = async () => {
+    try {
+      const [settingsRes, profilesRes] = await Promise.all([
+        fetch("/api/generation-settings"),
+        fetch("/api/audience-profiles"),
+      ]);
+      const settings = await settingsRes.json();
+      const profiles = await profilesRes.json();
+      setOutputLanguage(settings.outputLanguage || "zh-CN");
+      setAudienceDesc(settings.audienceDesc || "");
+      setAudienceProfiles(Array.isArray(profiles) ? profiles : []);
+    } catch (error) {
+      console.error("Failed to load generation settings:", error);
+    }
+  };
+
+  const saveGenerationSettings = async () => {
+    setSettingsSaving(true);
+    setSettingsSaved(false);
+    try {
+      const response = await fetch("/api/generation-settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ outputLanguage, audienceDesc }),
+      });
+      if (!response.ok) throw new Error("Failed to save generation settings");
+      const settings = await response.json();
+      setAudienceDesc(settings.audienceDesc || "");
+      const profilesRes = await fetch("/api/audience-profiles");
+      const profiles = await profilesRes.json();
+      setAudienceProfiles(Array.isArray(profiles) ? profiles : []);
+      setSettingsSaved(true);
+      window.setTimeout(() => setSettingsSaved(false), 1800);
+    } catch (error) {
+      console.error("Failed to save generation settings:", error);
+    } finally {
+      setSettingsSaving(false);
+    }
+  };
+
+  const deleteAudienceHistory = async (id: string) => {
+    try {
+      const deletedProfile = audienceProfiles.find(profile => profile.id === id);
+      const response = await fetch(`/api/audience-profiles/${id}`, { method: "DELETE" });
+      if (!response.ok) throw new Error("Failed to delete audience profile");
+      setAudienceProfiles(previous => previous.filter(profile => profile.id !== id));
+      if (deletedProfile?.description === audienceDesc) setAudienceDesc("");
+    } catch (error) {
+      console.error("Failed to delete audience history:", error);
+    }
+  };
 
   // Load prompts from backend
   const loadPrompts = async (entry: AIEntryKey) => {
@@ -488,6 +572,7 @@ export function PromptTab({ language }: { language: "zh" | "en" }) {
 
   useEffect(() => {
     loadPrompts("smart-split");
+    loadGenerationSettings();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -600,23 +685,6 @@ export function PromptTab({ language }: { language: "zh" | "en" }) {
     setEditingPrompt({ ...editingPrompt, userPromptTemplate: current + variable });
   };
 
-  const renderPromptWithVars = (text: string) => {
-    const parts = text.split(/(\{\{[^}]+\}\})/g);
-    return parts.map((part, i) => {
-      if (/^\{\{[^}]+\}\}$/.test(part)) {
-        return (
-          <span
-            key={i}
-            className="px-1 py-0 rounded text-[11px] font-mono font-semibold bg-purple-500/25 text-purple-300 border border-purple-500/30 whitespace-nowrap"
-          >
-            {part}
-          </span>
-        );
-      }
-      return <span key={i} className="text-slate-300">{part}</span>;
-    });
-  };
-
   const c = colorMap[currentEntry.color];
 
   return (
@@ -659,6 +727,115 @@ export function PromptTab({ language }: { language: "zh" | "en" }) {
 
       {/* Right: Flat Prompt List Table */}
       <div className="flex-1 overflow-y-auto p-6">
+        <section className="mb-6 rounded-xl border border-purple-500/25 bg-gradient-to-br from-purple-500/10 via-white/[0.03] to-cyan-500/5 p-4">
+          <div className={`flex items-start justify-between gap-4 ${generationSettingsExpanded ? "mb-4" : ""}`}>
+            <div>
+              <h2 className="flex items-center gap-2 text-sm font-bold text-white">
+                <Languages className="h-4 w-4 text-purple-300" />
+                {t("全局生成要求", "Global Generation Requirements")}
+              </h2>
+              <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px]">
+                <span className="rounded-md border border-purple-400/20 bg-purple-500/10 px-2 py-1 text-purple-200">
+                  {outputLanguage === "zh-CN" ? "简体中文" : outputLanguage === "zh-TW" ? "繁體中文" : "English"}
+                </span>
+                <span className="max-w-xl truncate rounded-md border border-white/10 bg-white/5 px-2 py-1 text-slate-300" title={audienceDesc || undefined}>
+                  {audienceDesc || t("未设置 Audience", "No audience configured")}
+                </span>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setGenerationSettingsExpanded(expanded => !expanded)}
+              aria-expanded={generationSettingsExpanded}
+              className="flex shrink-0 items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-xs font-semibold text-slate-200 transition hover:border-purple-400/30 hover:bg-purple-500/10"
+            >
+              {generationSettingsExpanded ? t("收起", "Collapse") : t("编辑", "Edit")}
+              <ChevronDown className={`h-3.5 w-3.5 transition-transform ${generationSettingsExpanded ? "rotate-180" : ""}`} />
+            </button>
+          </div>
+
+          {generationSettingsExpanded && <div className="grid gap-4 border-t border-white/5 pt-4 xl:grid-cols-[220px_minmax(320px,1fr)_minmax(320px,1fr)]">
+            <div>
+              <label htmlFor="global-output-language" className="mb-1.5 block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                Output Language
+              </label>
+              <select
+                id="global-output-language"
+                value={outputLanguage}
+                onChange={event => setOutputLanguage(event.target.value as OutputLanguage)}
+                className="w-full rounded-lg border border-white/10 bg-[#050508] px-3 py-2.5 text-sm text-slate-100 outline-none focus:border-purple-400"
+              >
+                <option value="zh-CN">简体中文</option>
+                <option value="zh-TW">繁體中文</option>
+                <option value="en">English</option>
+              </select>
+            </div>
+
+            <div>
+              <label htmlFor="global-audience-description" className="mb-1.5 flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                <Users className="h-3 w-3" /> Audience Description
+              </label>
+              <textarea
+                id="global-audience-description"
+                value={audienceDesc}
+                onChange={event => setAudienceDesc(event.target.value)}
+                placeholder={t("例如：马来西亚大学教育专业本科生，具备基础教学理论知识……", "Example: Malaysian university education students with foundational pedagogy knowledge...")}
+                className="min-h-24 w-full resize-y rounded-lg border border-white/10 bg-black/20 px-3 py-2.5 text-sm leading-relaxed text-slate-100 outline-none placeholder:text-slate-600 focus:border-purple-400"
+              />
+              {audienceProfiles.length > 0 && (
+                <div className="mt-2 max-h-28 space-y-1 overflow-y-auto pr-1">
+                  <div className="text-[9px] font-semibold uppercase tracking-wider text-slate-600">{t("历史描述", "History")}</div>
+                  {audienceProfiles.map(profile => (
+                    <div key={profile.id} className="group flex items-center gap-1 rounded-md border border-white/5 bg-white/[0.03] p-1">
+                      <button
+                        type="button"
+                        onClick={() => setAudienceDesc(profile.description)}
+                        className="min-w-0 flex-1 truncate rounded px-2 py-1 text-left text-[11px] text-slate-300 hover:bg-white/5 hover:text-white"
+                        title={profile.description}
+                      >
+                        {profile.description}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (window.confirm(t("删除这条 Audience 历史描述？", "Delete this audience history description?"))) {
+                            deleteAudienceHistory(profile.id);
+                          }
+                        }}
+                        className="rounded p-1 text-slate-600 opacity-0 transition hover:bg-red-500/10 hover:text-red-400 group-hover:opacity-100"
+                        aria-label={t("删除历史描述", "Delete history description")}
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div>
+              <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                {t("最终追加区块预览", "Appended Block Preview")}
+              </div>
+              <pre className="min-h-24 whitespace-pre-wrap rounded-lg border border-cyan-500/15 bg-black/30 p-3 text-[10px] leading-relaxed text-cyan-100/80">
+                {buildGenerationContextBlock({ outputLanguage, audienceDesc })}
+              </pre>
+              <p className="mt-2 text-[10px] leading-relaxed text-slate-500">
+                {t("Slice 仅使用语言；Script Generation 与 Build App 使用语言和 Audience。以上内容追加到 System Prompt。", "Slice uses language only; Script Generation and Build App use both language and audience. These values are appended to the system prompt.")}
+              </p>
+              <button
+                type="button"
+                onClick={saveGenerationSettings}
+                disabled={settingsSaving}
+                className="mt-3 flex items-center gap-1.5 rounded-lg border border-purple-400/30 bg-purple-500/20 px-3 py-2 text-xs font-semibold text-purple-100 transition hover:bg-purple-500/30 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {settingsSaved ? <Check className="h-3.5 w-3.5" /> : <Save className="h-3.5 w-3.5" />}
+                {settingsSaving ? t("保存中...", "Saving...") : settingsSaved ? t("已保存", "Saved") : t("保存全局配置", "Save Global Settings")}
+              </button>
+            </div>
+          </div>}
+        </section>
+
         {/* Build App 组子 tab：API / Codex CLI */}
         {isBuildGroup && (
           <div className="flex items-center gap-1 mb-4 pb-3 border-b border-white/5">
@@ -684,13 +861,13 @@ export function PromptTab({ language }: { language: "zh" | "en" }) {
         )}
         <div className="flex items-center justify-between mb-4">
           <h2 className="text-lg font-bold flex items-center gap-2">
-            <span className="text-xl">{currentEntry.icon}</span>
-            {language === "en" ? currentEntry.nameEn : currentEntry.name}
+            <span className="text-xl">{currentGroup.icon}</span>
+            {language === "en" ? currentGroup.labelEn : currentGroup.labelZh}
             <span className="text-xs text-slate-500 font-normal">({prompts.length})</span>
           </h2>
           <button
             onClick={handleCreate}
-            className="flex items-center gap-2 px-4 py-2 rounded-lg bg-gradient-to-r from-purple-500 to-cyan-500 hover:from-purple-600 hover:to-cyan-600 text-white text-sm font-semibold transition cursor-pointer"
+            className="flex items-center gap-2 px-4 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-600 text-white text-sm font-semibold border border-cyan-400/25 shadow-[0_0_15px_rgba(6,182,212,0.3)] transition cursor-pointer"
           >
             <Plus className="w-4 h-4" />
             {t("新建提示词", "New Prompt")}
@@ -701,7 +878,7 @@ export function PromptTab({ language }: { language: "zh" | "en" }) {
           <div className="text-center text-slate-500 text-sm py-8">{t("加载中...", "Loading...")}</div>
         ) : prompts.length === 0 ? (
           <div className="text-center text-slate-500 text-sm py-12 bg-white/5 border border-white/10 rounded-xl">
-            <div className="text-3xl mb-3">{currentEntry.icon}</div>
+            <div className="text-3xl mb-3">{currentGroup.icon}</div>
             <div>{t("暂无提示词，点击「新建提示词」添加", "No prompts yet, click 'New Prompt' to add")}</div>
           </div>
         ) : (
@@ -790,7 +967,7 @@ export function PromptTab({ language }: { language: "zh" | "en" }) {
       {/* Edit Modal */}
       {showEditModal && editingPrompt && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
-          <div className="bg-[#1a1a2e] border border-white/10 rounded-2xl w-full max-w-3xl max-h-[85vh] flex flex-col shadow-2xl">
+          <div className="bg-[#0a0a0f] border border-white/10 rounded-2xl w-full max-w-3xl max-h-[85vh] flex flex-col shadow-2xl">
             {/* Modal Header */}
             <div className="flex items-center justify-between px-6 py-4 border-b border-white/10">
               <h2 className="text-lg font-bold flex items-center gap-2">
@@ -905,7 +1082,7 @@ export function PromptTab({ language }: { language: "zh" | "en" }) {
               <button
                 onClick={handleSave}
                 disabled={loading}
-                className="px-5 py-2 rounded-lg bg-gradient-to-r from-purple-500 to-cyan-500 hover:from-purple-600 hover:to-cyan-600 text-white text-sm font-semibold transition cursor-pointer disabled:opacity-50"
+                className="px-5 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-600 text-white text-sm font-semibold border border-cyan-400/25 shadow-[0_0_15px_rgba(6,182,212,0.3)] transition cursor-pointer disabled:opacity-50"
               >
                 {loading ? t("保存中...", "Saving...") : t("保存", "Save")}
               </button>
@@ -919,7 +1096,7 @@ export function PromptTab({ language }: { language: "zh" | "en" }) {
 
 // ==================== Model Tab ====================
 
-// 3 个 AI 调用入口当前使用的模型概览（从 localStorage 读取用户上次选择，可直接编辑）
+// 3 个 AI 调用入口当前使用的模型概览（服务端数据库为主，localStorage 仅作迁移缓存）
 function CurrentModelsOverview({ language }: { language: "zh" | "en" }) {
   const t = (zh: string, en: string) => language === "en" ? en : zh;
 
@@ -929,14 +1106,24 @@ function CurrentModelsOverview({ language }: { language: "zh" | "en" }) {
     { site: "build" as const,   entry: AI_ENTRIES[2] },
   ];
 
-  // 3 个 callSite 的当前选择（从 localStorage 初始化）
-  const [selections, setSelections] = useState<Record<string, ModelSelection | null>>(() => ({
-    slice: loadStoredSelection("slice"),
-    script: loadStoredSelection("script"),
-    build: loadStoredSelection("build"),
+  const fallbackSelection = { provider: "deepseek", model: "deepseek-v4-flash" };
+  const [selections, setSelections] = useState<Record<string, ModelSelection>>(() => ({
+    slice: loadStoredSelection("slice") || fallbackSelection,
+    script: loadStoredSelection("script") || fallbackSelection,
+    build: loadStoredSelection("build") || fallbackSelection,
   }));
   // 当前正在编辑哪个 callSite，null 表示都不在编辑
   const [editingSite, setEditingSite] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    bootstrapModelSelections()
+      .then(settings => {
+        if (active) setSelections(settings);
+      })
+      .catch(error => console.error("Failed to load AI entry model settings:", error));
+    return () => { active = false; };
+  }, []);
 
   const handleSave = (site: string, sel: ModelSelection) => {
     setSelections(prev => ({ ...prev, [site]: sel }));
@@ -1185,7 +1372,7 @@ export function ModelTab({ language }: { language: "zh" | "en" }) {
         </div>
         <button
           onClick={handleCreate}
-          className="flex items-center gap-2 px-4 py-2 rounded-lg bg-gradient-to-r from-purple-500 to-cyan-500 hover:from-purple-600 hover:to-cyan-600 text-white text-sm font-semibold transition cursor-pointer"
+          className="flex items-center gap-2 px-4 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-600 text-white text-sm font-semibold border border-cyan-400/25 shadow-[0_0_15px_rgba(6,182,212,0.3)] transition cursor-pointer"
         >
           <Plus className="w-4 h-4" />
           {t("添加 API Key", "Add API Key")}
@@ -1293,7 +1480,7 @@ export function ModelTab({ language }: { language: "zh" | "en" }) {
       {/* Edit Modal */}
       {showEditModal && editing && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
-          <div className="bg-[#1a1a2e] border border-white/10 rounded-2xl w-full max-w-2xl max-h-[85vh] flex flex-col shadow-2xl">
+          <div className="bg-[#0a0a0f] border border-white/10 rounded-2xl w-full max-w-2xl max-h-[85vh] flex flex-col shadow-2xl">
             <div className="flex items-center justify-between px-6 py-4 border-b border-white/10">
               <h2 className="text-lg font-bold">
                 {editing.id ? t("编辑 API Key", "Edit API Key") : t("添加 API Key", "Add API Key")}
@@ -1401,7 +1588,7 @@ export function ModelTab({ language }: { language: "zh" | "en" }) {
               <button
                 onClick={handleSave}
                 disabled={loading}
-                className="px-5 py-2 rounded-lg bg-gradient-to-r from-purple-500 to-cyan-500 hover:from-purple-600 hover:to-cyan-600 text-white text-sm font-semibold transition cursor-pointer disabled:opacity-50"
+                className="px-5 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-600 text-white text-sm font-semibold border border-cyan-400/25 shadow-[0_0_15px_rgba(6,182,212,0.3)] transition cursor-pointer disabled:opacity-50"
               >
                 {loading ? t("保存中...", "Saving...") : t("保存", "Save")}
               </button>

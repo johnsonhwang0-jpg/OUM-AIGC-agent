@@ -19,12 +19,17 @@
 ## 工作约定
 
 - 先读取 `AGENTS.md` 和本文件，再执行项目任务。
+- 普通开发不自动提交 Git 或升级版本；仅在 Johnson 明确要求版本提交时执行。版本历史 note/changes 从主 commit 的真实标题回填，时间与 hash 同样以 Git 记录为准。
 - UI 预览要通过浏览器检查页面身份、首屏内容、控制台和至少一个主要交互。
 - 不记录 `.env` 中的凭据值，只记录凭据文件位置。
 - `uploads/` 和 `booktogame.db` 可能包含用户生成的数据，不随意清理或覆盖。
 
 ## 已知事项
 
+- 2026-07-02：Slice、Script、Build 三个 AI API 节点的 provider/model 改由 `ai_entry_model_settings` 数据库表全局保存，服务端是唯一真实来源。首次升级通过 `/api/ai-entry-model-settings/bootstrap` 把当前浏览器旧 localStorage 选择写入缺失行，之后所有浏览器读取同一份配置；三类 AI 接口在调用前也从数据库解析模型，避免前端显示值与实际调用值不一致。
+- 2026-07-02：API Debug Drawer 的 Prompt 展示必须以 AI 接口 `_meta.systemInstruction` / `_meta.userPrompt` 返回的本次实际调用值为准，不能用数据库 Prompt 模板冒充实际值。尚未调用时才回退显示模板；编辑模式始终只编辑模板，避免把运行时全局语言/Audience 拼接结果保存回模板。
+- 2026-07-02：Script 步骤采用与 Slice/Extract 一致的底部阶段导航：左侧返回 Extract，右侧进入 Build App，中间显示脚本完成数。首次生成与失败重试只出现在内容状态区；顶部只保留“生成设置”，脚本完成后额外提供次级“重新生成”。移除无实际跳转作用的“确认脚本”和侧栏中的跨阶段返回按钮，避免同一动作出现多个入口。
+- 2026-07-02：Global Generation Requirements 默认收起，收起态只展示当前语言与 Audience 摘要；展开后编辑。运行时要求追加到 System Prompt：Slice 仅注入 outputLanguage，Script Generation、API Build 与 Codex Build 注入 outputLanguage + audienceDesc。生成区块保持简洁，不包含“适应该学习者”或“冲突时以本区块为准”等扩展指令。
 - 2026-06-25：项目根目录最初缺少 `AGENTS.md` 和 `MEMORY.md`。
 - 2026-06-25：预期模板目录 `~/.codex/templates/` 不存在，因此依据用户提供的规则和仓库结构创建了最小可用版本。
 - 2026-06-25：工作区已有未跟踪的 `uploads/pdf_images/proj-*` 目录，属于用户数据，后续操作必须保留。
@@ -89,9 +94,12 @@
 - 2026-07-01：**架构决策（Step 5 布局重构）**：移除 Build App 顶部占空间的 `Gamepad2` 横幅，改为顶部紧凑栏（切片信息 + API/Codex 引擎切换 + 构建按钮 + 调试齿轮一行排列），Scene Simulation Game 占满下方剩余空间。Codex 模式下在游戏区上方显示可折叠调试面板（runId + Prompt + 原始返回 + 状态徽章）。新增 `codexDebugOpen`（默认展开）和 `lastCodexRaw`（存 Codex 原始返回）状态。
 - 2026-07-01：**架构决策（Codex Agent 范式重构 v1.3.3）**：诊断到 `Codex run running after 181s` + 黑屏的根因是**范式错配**——Codex 是异步 Agent（workspace-write 模式下会把 HTML 写到文件），但原架构期望 `final_response` 直接返回 HTML 字符串，导致 `extractValidHtml` 找不到 `<!DOCTYPE html>`。修复：①新增独立 `codex-build` aiEntry（Prompt Management 第 4 个分区），system/user prompt 明确要求 Codex 把 HTML 写到 `output/index.html`，`final_response` 只返回文件名+简短总结；②`getCodexRunResult` 优先调 `/artifacts` 列文件 → 下载 HTML artifact 内容，fallback 到 `final_response`（兼容旧 LLM 范式）；③`buildCodexPrompt` 移除末尾的『直接输出 HTML 字符串』约束（与 Agent 范式冲突）；④前端按 `buildMode` 分支加载 `codex-build` 或 `app-code` prompt，两套完全解耦，API 模式作为兜底不动。**教训：Agent 调用必须用 artifact 机制获取文件产物，不能期望 final_response 返回代码字符串。**
 - 2026-07-01：**架构决策（Codex Debug 面板增强）**：新增 `codexEvents`/`codexArtifacts`/`codexArtifactName` 状态。轮询 status 时并行拉 `/api/codex-build/:runId/events`（不阻塞，失败容忍），展示 Agent 最近 15 条事件流（type + message/text）。完成后拉 `/api/codex-build/:runId/artifacts` 列出产物文件（名称+大小），标记实际下载的 HTML artifact。后端新增 `/events` 和 `/artifacts` 两个调试接口，`/result` 返回新增 `artifactName` 字段标记 HTML 来源。
+- 2026-07-02：**架构决策（单章节 Paste Text 输入）**：新建项目支持 `Upload PDF / Paste Text`。Paste Text 被明确限定为单章节教材，不做目录识别和智能切片；创建时生成唯一默认模块，跳过 Preview 与 Slice 直接进入 Extract。项目通过 `sourceType` 区分输入适配器，PDF 继续按页提取，Text 将完整原文结构化为 Markdown，但两者统一写入 `extracted_content`，后续 Script 与 Build App 复用同一数据契约。
+- 2026-07-02：**架构决策（全局生成要求）**：Output Language 与 Audience Description 属于系统/客户级配置，不跟项目走。Prompt Management 保存单例 `global_generation_settings`；Audience Description 进入独立历史表并按规范化文本去重。服务端在 Smart Split、Script、API Build、Codex Build 四个入口解析原 Prompt 后统一追加权威生成要求区块，冲突时以该区块为准，确保手动与自动流程一致。
 - 2026-07-03：**架构决策（Codex server 全量接入）**：Codex server 最新能力已上线，本项目全量接入 `model` / `reasoning_effort` / `fast_mode`。新增 `codex-api.ts` 统一规范化 Codex run 参数并生成 `/runs` 请求体；`codex_configs` schema 升级到 v6，持久化 `defaultModel`、`defaultReasoningEffort`、`fastMode`；`server.ts` 创建 Codex run 时透传这些字段，`/api/codex-build/start` 返回实际使用参数；前端 Codex 配置页支持模型、推理强度和加速模式，Step 5 状态条与 Debug Drawer 显示本次 run 参数。凭据仍只记录位置，不记录值。
 - 2026-07-03：**踩坑记录（generate-script 报错根因）**：本地流程中 `/api/generate-script` 看似报错，实际根因是前置 `GET /api/projects/:id` 日志把完整 project 对象打印到 stdout，其中包含超大 `pdfData` base64、`bookContentText` 和 `rawBlueprintData`，导致终端输出通道触发 `write EPIPE`，Node 进程退出，后续接口表现为失败。修复：新增 `logging.ts` 的 `summarizeProjectForLog`，项目详情日志只输出字段长度、计数和必要元数据；测试 `tests/logging.test.ts` 锁定日志摘要不得包含大字段内容。
 - 2026-07-03：**踩坑记录（stdio EPIPE 二次修复）**：项目日志摘要化后，服务仍可能在 Codex/PTY 等输出消费者关闭时因 `process.stdout`/`process.stderr` 的未处理 `EPIPE` 事件退出。补充 `stdio-guard.ts`，在 `server.ts` 启动初期为 stdout/stderr 安装 error handler：仅忽略 `EPIPE`，其它 stream 错误继续抛出；`tests/stdio-guard.test.ts` 锁定该行为。复测真实 `/api/generate-script` 返回 200，服务进程保持存活。
 - 2026-07-03：**踩坑记录（HTTP socket EPIPE 真正触发点）**：用户在自己的 shell 启动后仍复现 `GET /api/projects/:id` 后 `Error: write EPIPE`，说明 stdio 防护不足；更准确根因是项目详情接口一次性向浏览器返回约 17MB 响应（含 `pdfData` 等大字段），客户端取消/中断连接时 HTTP socket 抛出未处理 `EPIPE`。新增 `http-socket-guard.ts` 并在 `app.listen` 返回的 server 上监听 `connection`，仅忽略 HTTP socket 的 `EPIPE`/`ECONNRESET`，其它错误继续抛出；`tests/http-socket-guard.test.ts` 锁定行为。复测连续中断 8 次项目详情请求后 `/api/projects` 仍返回 200。后续工程化应进一步拆分项目详情接口：元数据先返回，大字段按需加载。
 - 2026-07-03：**踩坑记录（EPIPE 最后防线 + 日志单行化）**：用户从 Step 2 切到 Step 3 仍在 `Project found` 日志后复现 `write EPIPE`，说明仅依赖 stdout/http socket 局部 listener 不足。补充 `installProcessPipeErrorHandler`：进程级 `uncaughtException` 只忽略 `EPIPE`/`ECONNRESET`，其它异常继续抛出；并把项目详情日志改为 `formatProjectSummaryForLog` 单行字符串，避免 `console.log` 展开对象产生多次写入。复测：项目详情 17MB 正常返回，连续中断 8 次详情请求后服务仍存活；Step 2→3 的 extract smoke 在当前 Codex 环境因 Python 缺 `fitz` 返回 500，但服务未崩。
 - 2026-07-03：**踩坑记录（Step 3 Python 提取依赖）**：`/api/projects/:id/extract-pages` 调用 `python3 pdf_extractor_oxide.py`，运行时依赖 `PyMuPDF`（提供 `fitz`）和 `pdf-oxide`（提供 `pdf_oxide`）。本地系统 Python `/Library/Developer/CommandLineTools/usr/bin/python3` 缺这两个包时，Step 2→3 会返回 500 `ModuleNotFoundError: No module named 'fitz'`。已用 `python3 -m pip install --user PyMuPDF pdf-oxide` 安装并新增 `requirements.txt` 锁定 `PyMuPDF==1.26.5`、`pdf-oxide==0.3.70`；真实 `extract-pages` 1 页烟测返回 200。
+- 2026-07-03：**合并记录（main 冲突处理）**：main 的 Paste Text / 全局生成要求 / AI 入口模型设置与本地 Codex 参数迁移发生 schema 版本号碰撞，后续以 v9 作为合并后 schema 版本，并在迁移中补齐 `projects.sourceType` 与 `codex_configs` 新字段，避免已处在旧 v6 的本地数据库漏跑另一侧迁移。

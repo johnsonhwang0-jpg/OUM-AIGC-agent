@@ -8,7 +8,9 @@ import { installStdioErrorHandlers } from "./stdio-guard.js";
 import { extractCompleteJsonContent, streamChatCompletion } from "./ai-stream.js";
 import { applyPromptTemplate } from "./prompt-template.js";
 import { buildCodexRunRequestBody, normalizeCodexConfig, type CodexReasoningEffort } from "./codex-api.js";
-import { formatProjectSummaryForLog, summarizeProjectForLog } from "./logging.js";
+import { appendGenerationContext } from "./generation-context.js";
+import { isAiEntryCallSite } from "./ai-entry-model-settings.js";
+import { formatProjectSummaryForLog } from "./logging.js";
 import {
   createProject,
   updateProject,
@@ -21,7 +23,11 @@ import {
   getModuleScripts,
   saveExtractedContent,
   getExtractedContents,
-  saveGeneratedAppCode,
+  saveGeneratedAppCodeVersion,
+  listAppCodeVersions,
+  getAppCodeVersion,
+  deleteAppCodeVersion,
+  setActiveAppCodeVersion,
   getGeneratedAppCode,
   Project,
   PromptTemplate,
@@ -52,7 +58,15 @@ import {
   upsertCodexConfig,
   deleteCodexConfig,
   getLatestJobsForProjects,
-  recoverStaleJobs
+  recoverStaleJobs,
+  getGlobalGenerationSettings,
+  getAudienceProfiles,
+  saveGlobalGenerationSettings,
+  deleteAudienceProfile,
+  getAiEntryModelSettings,
+  getAiEntryModelSetting,
+  saveAiEntryModelSetting,
+  bootstrapAiEntryModelSettings,
 } from "./database.js";
 import { projectWriteLock } from "./middleware/projectLock.js";
 import {
@@ -74,6 +88,17 @@ const SERVER_VERSION = "v1.2.1-stage-serial";
 dotenv.config();
 
 const app = express();
+
+async function withGlobalGenerationContext(
+  baseSystemPrompt: string,
+  options: { includeAudience?: boolean } = {},
+): Promise<string> {
+  const settings = await getGlobalGenerationSettings();
+  return appendGenerationContext(baseSystemPrompt, {
+    outputLanguage: settings.outputLanguage,
+    audienceDesc: settings.audienceDesc,
+  }, options);
+}
 const PORT = process.env.PORT ? parseInt(process.env.PORT) : 8080;
 
 // Body parsing configurations
@@ -265,107 +290,6 @@ async function resolveCredentials(provider: string): Promise<{ apiKey: string; b
 // ==================== Codex CLI 调用（异步 Run + 轮询 + 取结果）====================
 const CODEX_API_BASE_URL = "https://codex-api.tangyinx.com";
 
-/**
- * 调用 Codex API 创建 run 并轮询直到完成，返回 final_response
- * - 用 codex_configs 表中的 token/sandbox/timeout/skills
- * - prompt 前会拼接 default skills（如 "$using-superpowers $verification-before-completion"）
- * - 失败/超时会抛错
- */
-async function callCodexRun(promptText: string, systemInstruction: string): Promise<string> {
-  const cfg = await getCodexConfig();
-  if (!cfg || !cfg.token) {
-    throw new Error("Codex 未配置：请在 Setting → AI 调用 → Codex CLI 中配置 Token");
-  }
-
-  // 拼 skills：把 defaultSkills 转成 "$skill1 $skill2" 前缀
-  const skillsArr = (cfg.defaultSkills || "")
-    .split(",")
-    .map(s => s.trim())
-    .filter(Boolean);
-  const skillsPrefix = skillsArr.length > 0 ? `${skillsArr.join(" ")}\n\n` : "";
-
-  // System instruction 作为 prompt 前置上下文（Codex API 只有一个 prompt 字段）
-  // Codex 是 Agent，默认会输出自然语言总结；这里强制要求只返回完整 HTML
-  const outputConstraint = `\n\n【输出要求】请直接输出一个完整的、可独立运行的 HTML 文件（以 <!DOCTYPE html> 开头），不要输出任何解释、思考过程或 markdown 代码块标记。所有 CSS 和 JS 内联在 <style> 和 <script> 标签中。`;
-  const fullPrompt = `${skillsPrefix}${systemInstruction}\n\n${promptText}${outputConstraint}`;
-
-  const normalizedCfg = normalizeCodexConfig(cfg);
-
-  console.log(`🔄 [callCodexRun] sandbox=${normalizedCfg.defaultSandbox} timeout=${normalizedCfg.defaultTimeoutSeconds}s model=${normalizedCfg.defaultModel} reasoning=${normalizedCfg.defaultReasoningEffort} fast=${normalizedCfg.fastMode} skills=${skillsArr.length}`);
-
-  // 1. 创建 run
-  const createRes = await fetch(`${CODEX_API_BASE_URL}/runs`, {
-    method: "POST",
-    headers: {
-      "Authorization": `Bearer ${cfg.token}`,
-      "Content-Type": "application/json",
-      "Accept": "application/json",
-    },
-    body: JSON.stringify(buildCodexRunRequestBody(fullPrompt, normalizedCfg)),
-  });
-  if (!createRes.ok) {
-    const errText = await createRes.text();
-    throw new Error(`Codex create run failed: HTTP ${createRes.status} - ${errText.slice(0, 300)}`);
-  }
-  const createData = await createRes.json();
-  const runId = createData?.run?.id;
-  if (!runId) {
-    throw new Error(`Codex create run returned no id: ${JSON.stringify(createData).slice(0, 300)}`);
-  }
-  console.log(`✅ [callCodexRun] run created: ${runId}`);
-
-  // 2. 轮询直到终态（3s 间隔，最多等 timeoutSeconds + 60s 的轮询余量）
-  const pollIntervalMs = 3000;
-  const pollMaxMs = (normalizedCfg.defaultTimeoutSeconds + 60) * 1000;
-  const startedAt = Date.now();
-  let lastStatus = "queued";
-
-  while (Date.now() - startedAt < pollMaxMs) {
-    await new Promise(r => setTimeout(r, pollIntervalMs));
-    const statusRes = await fetch(`${CODEX_API_BASE_URL}/runs/${runId}`, {
-      headers: { "Authorization": `Bearer ${cfg.token}` },
-    });
-    if (!statusRes.ok) {
-      const errText = await statusRes.text();
-      throw new Error(`Codex poll status failed: HTTP ${statusRes.status} - ${errText.slice(0, 200)}`);
-    }
-    const statusData = await statusRes.json();
-    lastStatus = statusData?.run?.status || "unknown";
-    console.log(`⏳ [callCodexRun] ${runId} status=${lastStatus} elapsed=${Math.round((Date.now() - startedAt) / 1000)}s`);
-
-    if (lastStatus === "completed" || lastStatus === "failed") break;
-  }
-
-  if (lastStatus !== "completed" && lastStatus !== "failed") {
-    throw new Error(`Codex run timed out after ${Math.round((Date.now() - startedAt) / 1000)}s (last status: ${lastStatus})`);
-  }
-
-  // 3. 取结果
-  const resultRes = await fetch(`${CODEX_API_BASE_URL}/runs/${runId}/result`, {
-    headers: { "Authorization": `Bearer ${cfg.token}` },
-  });
-  if (!resultRes.ok) {
-    const errText = await resultRes.text();
-    throw new Error(`Codex get result failed: HTTP ${resultRes.status} - ${errText.slice(0, 200)}`);
-  }
-  const resultData = await resultRes.json();
-
-  if (resultData.status === "failed") {
-    throw new Error(`Codex run failed: ${resultData.error || "unknown error"}`);
-  }
-
-  const finalResponse = resultData.final_response;
-  if (!finalResponse || typeof finalResponse !== "string") {
-    console.error(`❌ [callCodexRun] ${runId} final_response empty or not string. Result keys:`, Object.keys(resultData));
-    console.error(`❌ [callCodexRun] full resultData:`, JSON.stringify(resultData).slice(0, 1000));
-    throw new Error(`Codex run completed but final_response is empty`);
-  }
-  console.log(`✅ [callCodexRun] ${runId} completed, response length=${finalResponse.length}`);
-  console.log(`📝 [callCodexRun] first 800 chars:\n${finalResponse.slice(0, 800)}`);
-  console.log(`📝 [callCodexRun] last 300 chars:\n${finalResponse.slice(-300)}`);
-  return finalResponse;
-}
-
 // ==================== Codex 异步轮询架构（拆分为 start/poll/result 三步）====================
 
 /** 构建 Codex prompt（skills 前缀 + system + user）。
@@ -539,6 +463,20 @@ async function getCodexRunArtifacts(runId: string): Promise<any[]> {
 }
 
 // 统一 AI 调用：按 provider 查 key，用 model 调 OpenAI 兼容端点，支持自动续写
+interface CallAiMeta {
+  continuationRounds: number;     // 续写轮次（含首轮，所以 >=1）
+  elapsedMs: number;              // 总耗时
+  promptTokens?: number;          // 累计 prompt tokens
+  completionTokens?: number;      // 累计 completion tokens
+  totalTokens?: number;           // 累计 total tokens
+  finishReason?: string | null;   // 最终 finishReason
+}
+
+interface CallAiResult {
+  content: string;
+  meta: CallAiMeta;
+}
+
 async function callAIByProvider(
   provider: string,
   model: string,
@@ -546,7 +484,7 @@ async function callAIByProvider(
   systemPrompt: string,
   maxTokens: number = 4096,
   jsonMode: boolean = true
-): Promise<string> {
+): Promise<CallAiResult> {
   const { apiKey, baseUrl } = await resolveCredentials(provider);
   if (!apiKey) {
     throw new Error(`No API key configured for provider "${provider}". Please configure it in Setting → AI Management.`);
@@ -557,7 +495,13 @@ async function callAIByProvider(
   const chatUrl = getChatCompletionsUrl(provider, baseUrl);
   console.log(`🔄 [callAIByProvider] provider=${provider} model=${model} url=${chatUrl} maxTokens=${maxTokens} jsonMode=${jsonMode}`);
 
+  const startedAt = Date.now();
   let accumulated = "";
+  let continuationRounds = 0;
+  let promptTokens: number | undefined;
+  let completionTokens: number | undefined;
+  let totalTokens: number | undefined;
+  let lastFinishReason: string | null | undefined;
   const maxRounds = 5;
 
   for (let round = 0; round < maxRounds; round++) {
@@ -594,10 +538,18 @@ async function callAIByProvider(
     }
     if (!result) throw lastError || new Error("AI request failed");
 
+    continuationRounds += 1;
     const content = result.content;
     const finishReason = result.finishReason;
     accumulated += content;
-    console.log(`[callAIByProvider] ${provider}/${model} round ${round + 1}: +${content.length} chars, finish=${finishReason}, interrupted=${result.interrupted}`);
+    // 累加 usage（每轮的 prompt 含历史累积输出，故 prompt/completion 都叠加）
+    if (result.usage) {
+      promptTokens = (promptTokens || 0) + (result.usage.promptTokens || 0);
+      completionTokens = (completionTokens || 0) + (result.usage.completionTokens || 0);
+      totalTokens = (totalTokens || 0) + (result.usage.totalTokens || 0);
+    }
+    lastFinishReason = finishReason;
+    console.log(`[callAIByProvider] ${provider}/${model} round ${round + 1}: +${content.length} chars, finish=${finishReason}, interrupted=${result.interrupted}, tokens={prompt:${result.usage?.promptTokens}, completion:${result.usage?.completionTokens}}`);
 
     const completeJson = jsonMode ? extractCompleteJsonContent(accumulated) : null;
     if (completeJson) {
@@ -607,7 +559,122 @@ async function callAIByProvider(
     if (finishReason !== "length" && !result.interrupted) break;
   }
 
-  return accumulated;
+  return {
+    content: accumulated,
+    meta: {
+      continuationRounds,
+      elapsedMs: Date.now() - startedAt,
+      promptTokens,
+      completionTokens,
+      totalTokens,
+      finishReason: lastFinishReason,
+    },
+  };
+}
+
+/**
+ * 确保 HTML 代码完整（有 </html> 结束标签）。
+ * callAIByProvider 已基于 finishReason=length 做了 token 级续写，
+ * 但模型可能返回 finishReason=stop 却漏了 </html>。
+ * 本函数检测 HTML 结构完整性，不完整则主动续写，保持和 AI 的连线直到产出完整 HTML。
+ * 续写轮次和 token 累加到传入的 initialMeta 上，返回合并后的 meta。
+ */
+async function ensureCompleteHtml(
+  provider: string,
+  model: string,
+  prompt: string,
+  systemPrompt: string,
+  initialHtml: string,
+  initialMeta: CallAiMeta,
+): Promise<CallAiResult> {
+  let html = initialHtml;
+  const meta: CallAiMeta = { ...initialMeta };
+  const maxRounds = 8;
+
+  for (let round = 0; round < maxRounds; round++) {
+    const trimmed = html.trim();
+    // 检测是否已完整：以 </html> 结尾（允许尾部空白）
+    if (/<\/html>\s*$/i.test(trimmed)) {
+      console.log(`✅ [ensureCompleteHtml] round ${round}: HTML 完整（检测到 </html>），总长度=${html.length}`);
+      break;
+    }
+
+    console.log(`🔄 [ensureCompleteHtml] round ${round + 1}: HTML 不完整（无 </html>），当前长度=${html.length}，续写...`);
+
+    // 提取尾部作为续写锚点，帮助模型定位接续点
+    const tail = html.slice(-400);
+
+    const continueMessages = [
+      { role: "system" as const, content: systemPrompt },
+      { role: "user" as const, content: prompt },
+      { role: "assistant" as const, content: html },
+      {
+        role: "user" as const,
+        content: `你的 HTML 代码还没写完，缺少 </html> 结束标签。请直接从以下内容结尾处接着输出剩余的 HTML 代码。要求：\n1. 不要重复已有内容\n2. 不要输出 markdown 代码块标记（不要用 \`\`\`）\n3. 直接输出 HTML 标签\n4. 补全到 </html> 结束\n\n已有内容结尾：\n...${tail}`,
+      },
+    ];
+
+    const { apiKey, baseUrl } = await resolveCredentials(provider);
+    const chatUrl = getChatCompletionsUrl(provider, baseUrl);
+    const roundStart = Date.now();
+
+    let result;
+    try {
+      result = await streamChatCompletion({
+        url: chatUrl,
+        apiKey,
+        model,
+        messages: continueMessages,
+        maxTokens: 8000,
+        jsonMode: false,
+        thinking: provider === "deepseek" ? "disabled" : undefined,
+      });
+    } catch (err: any) {
+      console.warn(`⚠️ [ensureCompleteHtml] round ${round + 1} 续写失败: ${err?.message || err}，停止续写`);
+      break;
+    }
+
+    let continuation = result.content.trim();
+    // 去掉可能的 markdown 代码块标记
+    continuation = continuation.replace(/^```(?:html|HTML)?\s*\n?/i, "").replace(/\n?\s*```$/i, "");
+
+    if (!continuation) {
+      console.warn(`⚠️ [ensureCompleteHtml] round ${round + 1}: 续写返回空内容，停止`);
+      break;
+    }
+
+    // 重叠去重后拼接
+    html = dedupeOverlap(html, continuation);
+    meta.continuationRounds += 1;
+    meta.elapsedMs += Date.now() - roundStart;
+    if (result.usage) {
+      meta.promptTokens = (meta.promptTokens || 0) + (result.usage.promptTokens || 0);
+      meta.completionTokens = (meta.completionTokens || 0) + (result.usage.completionTokens || 0);
+      meta.totalTokens = (meta.totalTokens || 0) + (result.usage.totalTokens || 0);
+    }
+    meta.finishReason = result.finishReason;
+    console.log(`[ensureCompleteHtml] round ${round + 1}: +${continuation.length} chars, 总长度=${html.length}, finish=${result.finishReason}`);
+  }
+
+  return { content: html, meta };
+}
+
+/**
+ * 去除续写内容开头与已有内容结尾的重叠部分。
+ * 模型续写时常会重复输出结尾的一小段，导致拼接后出现重复。
+ */
+function dedupeOverlap(existing: string, continuation: string): string {
+  if (!continuation) return existing;
+  const existingTail = existing.slice(-600);
+  const contHead = continuation.slice(0, 300);
+  // 从长到短查找重叠
+  for (let len = Math.min(contHead.length, existingTail.length); len > 15; len--) {
+    const overlap = contHead.slice(0, len);
+    if (existingTail.endsWith(overlap)) {
+      return existing + continuation.slice(len);
+    }
+  }
+  return existing + continuation;
 }
 
 // Ensure server is up and responsive
@@ -777,12 +844,12 @@ app.get("/api/projects/:id", async (req, res) => {
 
 app.post("/api/projects", async (req, res) => {
   try {
-    const { name, pdfFileName, pdfData, bookTitle, bookContentText, directoryItems, modules } = req.body;
+    const { name, pdfFileName, pdfData, bookTitle, bookContentText, directoryItems, modules, aiMeta, rawBlueprintData, sourceType } = req.body;
     console.log("📥 POST /api/projects called with:", { name, pdfFileName: pdfFileName ? "yes" : "no", pdfData: pdfData ? "yes" : "no" });
     if (!name) {
       return res.status(400).json({ error: "Project name is required" });
     }
-    const project = await createProject(name, pdfFileName, pdfData, bookTitle, bookContentText, directoryItems, modules);
+    const project = await createProject(name, pdfFileName, pdfData, bookTitle, bookContentText, directoryItems, modules, aiMeta, rawBlueprintData, sourceType === "text" ? "text" : "pdf");
     console.log("✅ Project created in DB:", project.id);
     res.json(project);
   } catch (error) {
@@ -793,8 +860,8 @@ app.post("/api/projects", async (req, res) => {
 
 app.put("/api/projects/:id", projectWriteLock, async (req, res) => {
   try {
-    const { name, bookTitle, bookContentText, directoryItems, modules, pdfFileName, pdfData, aiMeta, rawBlueprintData, pdfPageOffset, executionMode } = req.body;
-    await updateProject(req.params.id, { name, bookTitle, bookContentText, directoryItems, modules, pdfFileName, pdfData, aiMeta, rawBlueprintData, pdfPageOffset, executionMode });
+    const { name, bookTitle, bookContentText, directoryItems, modules, pdfFileName, pdfData, aiMeta, rawBlueprintData, pdfPageOffset, executionMode, sourceType } = req.body;
+    await updateProject(req.params.id, { name, bookTitle, bookContentText, directoryItems, modules, pdfFileName, pdfData, aiMeta, rawBlueprintData, pdfPageOffset, executionMode, sourceType });
     res.json({ success: true });
   } catch (error) {
     console.error("Failed to update project:", error);
@@ -867,19 +934,25 @@ app.post("/api/projects/:id/extracted", projectWriteLock, async (req, res) => {
   }
 });
 
-// 保存生成的App代码
+// 保存生成的App代码（追加为新版本，不覆盖旧版本）
 app.post("/api/projects/:id/app-code", projectWriteLock, async (req, res) => {
   try {
-    const { moduleId, code } = req.body;
-    await saveGeneratedAppCode(req.params.id, moduleId, code);
-    res.json({ success: true });
+    const { moduleId, code, versionName, model } = req.body;
+    if (!moduleId || !code) {
+      return res.status(400).json({ error: "moduleId and code are required" });
+    }
+    // versionName 形如 "{切片名}_{模型名}_{时间}"，前端组装；后端兜底补默认值
+    const finalVersionName = versionName || `v${Date.now()}`;
+    const finalModel = model || "";
+    const version = await saveGeneratedAppCodeVersion(req.params.id, moduleId, code, finalVersionName, finalModel);
+    res.json({ success: true, version });
   } catch (error) {
     console.error("Failed to save app code:", error);
     res.status(500).json({ error: "Failed to save app code" });
   }
 });
 
-// 获取生成的App代码
+// 获取生成的App代码（返回当前 active 版本的 code，兼容旧前端）
 app.get("/api/projects/:id/app-code/:moduleId", async (req, res) => {
   try {
     const code = await getGeneratedAppCode(req.params.id, req.params.moduleId);
@@ -887,6 +960,51 @@ app.get("/api/projects/:id/app-code/:moduleId", async (req, res) => {
   } catch (error) {
     console.error("Failed to get app code:", error);
     res.status(500).json({ error: "Failed to get app code" });
+  }
+});
+
+// 列出某 module 下所有版本（不含 code 正文，仅元信息）
+app.get("/api/projects/:id/app-code/:moduleId/versions", async (req, res) => {
+  try {
+    const versions = await listAppCodeVersions(req.params.id, req.params.moduleId);
+    res.json({ versions });
+  } catch (error) {
+    console.error("Failed to list app code versions:", error);
+    res.status(500).json({ error: "Failed to list versions" });
+  }
+});
+
+// 获取指定版本的完整 code
+app.get("/api/projects/:id/app-code-version/:versionId", async (req, res) => {
+  try {
+    const version = await getAppCodeVersion(req.params.versionId);
+    if (!version) return res.status(404).json({ error: "Version not found" });
+    res.json({ version });
+  } catch (error) {
+    console.error("Failed to get app code version:", error);
+    res.status(500).json({ error: "Failed to get version" });
+  }
+});
+
+// 删除指定版本
+app.delete("/api/projects/:id/app-code-version/:versionId", projectWriteLock, async (req, res) => {
+  try {
+    await deleteAppCodeVersion(req.params.versionId);
+    res.json({ success: true });
+  } catch (error) {
+    console.error("Failed to delete app code version:", error);
+    res.status(500).json({ error: "Failed to delete version" });
+  }
+});
+
+// 把指定版本设为 active（切换查看）
+app.put("/api/projects/:id/app-code-version/:versionId/activate", projectWriteLock, async (req, res) => {
+  try {
+    await setActiveAppCodeVersion(req.params.versionId);
+    res.json({ success: true });
+  } catch (error) {
+    console.error("Failed to activate app code version:", error);
+    res.status(500).json({ error: "Failed to activate version" });
   }
 });
 
@@ -988,10 +1106,13 @@ app.get("/api/projects/:id/images", async (req, res) => {
  * 1) Parsing TOC & Module Blueprinting API
  */
 app.post("/api/parse-book", async (req, res) => {
-  const sliceProvider = req.body?.provider || "deepseek";
-  const sliceModel = req.body?.model || "deepseek-v4-flash";
+  let sliceProvider = "deepseek";
+  let sliceModel = "deepseek-v4-flash";
   try {
-    const { title, fullText, directoryStructure, systemPrompt, userPromptTemplate } = req.body;
+    const selection = await getAiEntryModelSetting("slice");
+    sliceProvider = selection.provider;
+    sliceModel = selection.model;
+    const { title, fullText, directoryStructure, systemPrompt, userPromptTemplate, sourceType } = req.body;
 
     // Log the dynamic data being received from frontend
     console.log("\n📚 ========== PARSE BOOK API CALL ==========");
@@ -1024,6 +1145,9 @@ app.post("/api/parse-book", async (req, res) => {
                        '    ';
         directoryText += `${indent}${item.title}${pageStr}\n`;
       });
+      if (sourceType === "text" && fullText?.trim()) {
+        directoryText += `\n【用户粘贴的教材原文】\n${String(fullText).slice(0, 30000)}\n`;
+      }
     } else {
       return res.status(400).json({ error: "未提供有效的目录数据，无法进行切片。请先上传或选择课本。" });
     }
@@ -1110,14 +1234,15 @@ designRationale 	 描述2-3个综合应用场景，说明完整的问题场景
     const promptMessage = `请为以下书籍进行教学切片，书籍名称："${title}"。\n\n${directoryText}\n\n请严格按照上述目录结构进行切片，只使用我提供的书名和目录信息，不要使用你训练数据中的任何其他课本内容。\n\n⚠️ 关于 coveredChapters 字段的特别提醒：\n1. 目录采用手风琴层级结构，例如 Topic 3 下面可能有 3.1、3.2、3.3...3.7，但可能没有 3.8 或 3.9。你在填写 coveredChapters 时，必须先确认目录中实际存在哪些章节编号，只能使用目录中真实存在的章节！\n2. 注意多层级编号的区别：如果 3.1 下面有子章节 3.1.1、3.1.2...3.1.5，你想覆盖这些子章节时，coveredChapters 必须写成 "3.1.1-3.1.5"，绝对不能写成 "3.1-3.5"（这表示的是 3.1、3.2、3.3、3.4、3.5 五个同级章节）！\n3. 填写前请先确认你要覆盖的章节在目录中的完整编号，然后把完整编号写进 coveredChapters。`;
 
     // Use custom prompts if provided, otherwise use hardcoded defaults
-    const finalSystemInstruction = systemPrompt || systemInstruction;
+    const finalSystemInstruction = await withGlobalGenerationContext(systemPrompt || systemInstruction, { includeAudience: false });
     
     let finalPromptMessage: string;
     if (userPromptTemplate) {
       finalPromptMessage = applyPromptTemplate(userPromptTemplate, {
         title,
         bookTitle: title,
-        directoryText
+        directoryText,
+        fullText: fullText || ""
       });
     } else {
       finalPromptMessage = promptMessage;
@@ -1133,10 +1258,13 @@ designRationale 	 描述2-3个综合应用场景，说明完整的问题场景
     console.log("==========================================\n");
 
     let outputText: string;
+    let aiMeta: CallAiMeta | undefined;
 
     // 阶段 2：按前端选择的 provider + model 调用（sliceProvider/sliceModel 在 try 外声明）
     console.log(`🔄 [parse-book] provider=${sliceProvider} model=${sliceModel}`);
-    outputText = await callAIByProvider(sliceProvider, sliceModel, finalPromptMessage, finalSystemInstruction, 16384, true);
+    const sliceAiResult = await callAIByProvider(sliceProvider, sliceModel, finalPromptMessage, finalSystemInstruction, 20000, true);
+    outputText = sliceAiResult.content;
+    aiMeta = sliceAiResult.meta;
 
     try {
       const resultObj = parseJsonResponse(outputText);
@@ -1174,7 +1302,8 @@ designRationale 	 描述2-3个综合应用场景，说明完整的问题场景
           model: sliceModel,
           provider: "deepseek",
           systemInstruction: finalSystemInstruction,
-          userPrompt: finalPromptMessage
+          userPrompt: finalPromptMessage,
+          aiMeta
         }
       });
     } catch (parseErr) {
@@ -1190,7 +1319,8 @@ designRationale 	 描述2-3个综合应用场景，说明完整的问题场景
           systemInstruction,
           userPrompt: promptMessage,
           error: "AI JSON解析失败，使用启发式fallback",
-          rawResponse: outputText.substring(0, 2000)
+          rawResponse: outputText.substring(0, 2000),
+          aiMeta
         }
       });
     }
@@ -1485,9 +1615,8 @@ function getHeuristicOrMockBlueprint(title: string, fullText: string, directoryS
  * 2) Generate Interactive Playable Script API for individual chapters
  */
 app.post("/api/generate-script", async (req, res) => {
-  const scriptProvider = req.body?.provider || "deepseek";
-  const scriptModel = req.body?.model || "deepseek-v4-flash";
   try {
+    const { provider: scriptProvider, model: scriptModel } = await getAiEntryModelSetting("script");
     let { 
       bookTitle, 
       chapterTitle, 
@@ -1588,7 +1717,7 @@ ${(extractedContent || "General academic curriculum rules relative to " + chapte
 请确保它不是题库，而是一个学生可以通过观察、干预、验证、修正来完成的互动模拟器。`;
 
     // Use custom prompts if provided, otherwise use hardcoded defaults
-    const finalSystemInstruction = systemPrompt || systemInstruction;
+    const finalSystemInstruction = await withGlobalGenerationContext(systemPrompt || systemInstruction);
 
     let finalPromptText: string;
     if (userPromptTemplate) {
@@ -1607,10 +1736,11 @@ ${(extractedContent || "General academic curriculum rules relative to " + chapte
     }
 
     let outputText: string;
-    
+
     // 阶段 2：按前端选择的 provider + model 调用
     console.log(`🔄 [generate-script] provider=${scriptProvider} model=${scriptModel}`);
-    outputText = await callAIByProvider(scriptProvider, scriptModel, finalPromptText, finalSystemInstruction, 6144, false);
+    const scriptAiResult = await callAIByProvider(scriptProvider, scriptModel, finalPromptText, finalSystemInstruction, 20000, false);
+    outputText = scriptAiResult.content;
 
     res.json({
       markdown: outputText.trim(),
@@ -1618,7 +1748,8 @@ ${(extractedContent || "General academic curriculum rules relative to " + chapte
         model: scriptModel,
         provider: scriptProvider,
         systemInstruction: finalSystemInstruction,
-        userPrompt: finalPromptText
+        userPrompt: finalPromptText,
+        aiMeta: scriptAiResult.meta
       }
     });
 
@@ -1629,10 +1760,8 @@ ${(extractedContent || "General academic curriculum rules relative to " + chapte
 });
 
 app.post("/api/generate-app-code", async (req, res) => {
-  const appProvider = req.body?.provider || "deepseek";
-  const appModel = req.body?.model || "deepseek-v4-flash";
-  const buildMode = req.body?.mode === "codex" ? "codex" : "api";
   try {
+    const { provider: appProvider, model: appModel } = await getAiEntryModelSetting("build");
     const { bookTitle, chapterTitle, coveredChapters, scriptMarkdown, systemPrompt, userPromptTemplate } = req.body;
     if (!scriptMarkdown || typeof scriptMarkdown !== "string") {
       return res.status(400).json({ error: "Missing scriptMarkdown." });
@@ -1646,7 +1775,7 @@ app.post("/api/generate-app-code", async (req, res) => {
 
 ${scriptMarkdown}`;
 
-    const systemInstruction = systemPrompt || defaultSystemInstruction;
+    const systemInstruction = await withGlobalGenerationContext(systemPrompt || defaultSystemInstruction);
     const promptText = userPromptTemplate
       ? applyPromptTemplate(userPromptTemplate, {
           scriptMarkdown,
@@ -1655,18 +1784,14 @@ ${scriptMarkdown}`;
         })
       : defaultPromptText;
 
-    let outputText: string;
-    let rawCodexResponse: string | undefined;
-    if (buildMode === "codex") {
-      // Codex CLI 渠道：调用 Codex API（异步 run + 轮询）
-      console.log(`🔄 [generate-app-code] mode=codex, calling Codex API...`);
-      outputText = await callCodexRun(promptText, systemInstruction);
-      rawCodexResponse = outputText; // 保留原始返回，供前端 debug 查看
-    } else {
-      // 阶段 2：按前端选择的 provider + model 调用
-      console.log(`🔄 [generate-app-code] mode=api provider=${appProvider} model=${appModel}`);
-      outputText = await callAIByProvider(appProvider, appModel, promptText, systemInstruction, 32000, false);
-    }
+    // API 模式：按 DB 配置的 provider + model 调用
+    // Codex 模式已迁移到独立的 /api/codex-build/* 异步轮询架构
+    console.log(`🔄 [generate-app-code] provider=${appProvider} model=${appModel}`);
+    const appAiResult = await callAIByProvider(appProvider, appModel, promptText, systemInstruction, 65000, false);
+    // HTML 完整性保障：callAIByProvider 已做 token 级续写，但仍可能漏 </html>，
+    // 这里检测结构完整性，不完整则继续续写直到产出完整 HTML
+    const htmlResult = await ensureCompleteHtml(appProvider, appModel, promptText, systemInstruction, appAiResult.content, appAiResult.meta);
+    const outputText = htmlResult.content;
 
     // Strip markdown code fences and any explanatory text before/after code
     let code = outputText.trim();
@@ -1677,13 +1802,18 @@ ${scriptMarkdown}`;
     code = code.replace(/```(?:html|HTML)?\s*\n?/gi, "");
     code = code.trim();
 
-    // codex 模式下额外返回原始响应，方便前端 debug 排查黑屏问题
-    const respPayload: any = { code, model: appModel, provider: appProvider };
-    if (rawCodexResponse !== undefined) {
-      respPayload.rawCodexResponse = rawCodexResponse;
-      respPayload.mode = "codex";
-    }
-    res.json(respPayload);
+    res.json({
+      code,
+      model: appModel,
+      provider: appProvider,
+      _meta: {
+        model: appModel,
+        provider: appProvider,
+        systemInstruction,
+        userPrompt: promptText,
+        aiMeta: htmlResult.meta
+      }
+    });
   } catch (error: any) {
     console.error("Error generating app code:", error);
     res.status(500).json({ error: error.message || "Failed to generate app code" });
@@ -1738,7 +1868,7 @@ DELIVERABLE: Write the complete HTML game to output/index.html. Do not output HT
         console.warn("⚠️ [codex-build/start] DB fallback read failed:", e);
       }
     }
-    const systemInstruction = finalSystemPrompt || defaultSystemInstruction;
+    const systemInstruction = await withGlobalGenerationContext(finalSystemPrompt || defaultSystemInstruction);
     const promptText = finalUserPromptTemplate
       ? applyPromptTemplate(finalUserPromptTemplate, {
           scriptMarkdown,
@@ -1751,8 +1881,8 @@ DELIVERABLE: Write the complete HTML game to output/index.html. Do not output HT
     res.json({
       runId, sandbox, timeoutSeconds, model, reasoningEffort, fastMode, status: "queued",
       // 返回实际使用的 prompt 摘要供前端 Debug 面板显示
-      systemPromptUsed: systemInstruction.slice(0, 500),
-      promptTextUsed: promptText.slice(0, 1000),
+      systemPromptUsed: systemInstruction,
+      promptTextUsed: promptText,
     });
   } catch (error: any) {
     console.error("Error starting codex build:", error);
@@ -2879,6 +3009,43 @@ function getMockScript(chapterTitle: string, gameType: string) {
 // Handle Vite dev server vs production static asset serving
 async function startServer() {
   // Register API routes BEFORE Vite middleware so /api/* requests are handled by Express
+  app.get("/api/generation-settings", async (_req, res) => {
+    try {
+      res.json(await getGlobalGenerationSettings());
+    } catch (error: any) {
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  app.put("/api/generation-settings", async (req, res) => {
+    try {
+      const { outputLanguage, audienceDesc } = req.body;
+      if (!["zh-CN", "zh-TW", "en"].includes(outputLanguage)) {
+        return res.status(400).json({ error: "Invalid outputLanguage" });
+      }
+      res.json(await saveGlobalGenerationSettings({ outputLanguage, audienceDesc }));
+    } catch (error: any) {
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  app.get("/api/audience-profiles", async (_req, res) => {
+    try {
+      res.json(await getAudienceProfiles());
+    } catch (error: any) {
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  app.delete("/api/audience-profiles/:id", async (req, res) => {
+    try {
+      await deleteAudienceProfile(req.params.id);
+      res.json({ success: true });
+    } catch (error: any) {
+      res.status(500).json({ error: error.message });
+    }
+  });
+
   // Prompt Template API routes
   app.get("/api/prompt-templates", async (req, res) => {
     try {
@@ -3051,6 +3218,42 @@ async function startServer() {
   });
 
   // Model Config API routes
+  app.get("/api/ai-entry-model-settings", async (_req, res) => {
+    try {
+      res.json(await getAiEntryModelSettings());
+    } catch (error: any) {
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  app.post("/api/ai-entry-model-settings/bootstrap", async (req, res) => {
+    try {
+      const preferred = req.body?.selections && typeof req.body.selections === "object"
+        ? req.body.selections
+        : {};
+      res.json(await bootstrapAiEntryModelSettings(preferred));
+    } catch (error: any) {
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  app.put("/api/ai-entry-model-settings/:callSite", async (req, res) => {
+    try {
+      const { callSite } = req.params;
+      const provider = typeof req.body?.provider === "string" ? req.body.provider.trim() : "";
+      const model = typeof req.body?.model === "string" ? req.body.model.trim() : "";
+      if (!isAiEntryCallSite(callSite)) {
+        return res.status(400).json({ error: "callSite must be slice, script, or build" });
+      }
+      if (!provider || !model) {
+        return res.status(400).json({ error: "provider and model are required" });
+      }
+      res.json(await saveAiEntryModelSetting(callSite, { provider, model }));
+    } catch (error: any) {
+      res.status(500).json({ error: error.message });
+    }
+  });
+
   app.get("/api/model-configs", async (req, res) => {
     try {
       const configs = await getAllModelConfigs();
@@ -3297,9 +3500,9 @@ async function startServer() {
   // 启动自动化任务
   app.post("/api/automation/start", async (req, res) => {
     try {
-      const { projectId, concurrency, model } = req.body;
+      const { projectId, concurrency } = req.body;
       if (!projectId) return res.status(400).json({ error: "缺少 projectId" });
-      const job = await startAutomationJob(projectId, { concurrency, model });
+      const job = await startAutomationJob(projectId, { concurrency });
       res.json({ job });
     } catch (error: any) {
       res.status(500).json({ error: error.message });

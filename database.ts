@@ -1,13 +1,21 @@
 import initSqlJs, { Database } from "sql.js";
 import fs from "fs";
 import path from "path";
+import { normalizeAudienceDescription } from "./generation-context.js";
+import {
+  AI_ENTRY_CALL_SITES,
+  DEFAULT_AI_ENTRY_MODEL_SELECTION,
+  normalizeAiEntryModelSelection,
+  type AiEntryCallSite,
+  type AiEntryModelSelection,
+} from "./ai-entry-model-settings.js";
 
 let db: Database | null = null;
 const DB_PATH = path.join(process.cwd(), "booktogame.db");
 const DB_BACKUP_DIR = path.join(process.cwd(), ".db-backups");
 
 // 数据库 schema 版本号，每次修改 schema 时递增
-const CURRENT_SCHEMA_VERSION = 6;
+const CURRENT_SCHEMA_VERSION = 9;
 
 /**
  * 在修改数据库 schema 前创建备份
@@ -86,6 +94,7 @@ export interface Project {
   rawBlueprintData: string; // AI返回的原始切片数据 JSON
   executionMode?: "auto" | "manual"; // 项目级执行模式偏好
   pdfPageOffset?: number; // 印刷页→物理页偏移量（前端 calculateAutoPageOffset 算出后存 DB）
+  sourceType?: "pdf" | "text";
   createdAt: string;
   updatedAt: string;
 }
@@ -151,6 +160,27 @@ export interface ModelConfig {
   isActive: boolean;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface AiEntryModelSetting extends AiEntryModelSelection {
+  callSite: AiEntryCallSite;
+  updatedAt: string;
+}
+
+export type OutputLanguage = "zh-CN" | "zh-TW" | "en";
+
+export interface AudienceProfile {
+  id: string;
+  description: string;
+  createdAt: string;
+  lastUsedAt: string;
+}
+
+export interface GlobalGenerationSettings {
+  outputLanguage: OutputLanguage;
+  audienceProfileId: string | null;
+  audienceDesc: string;
+  updatedAt: string | null;
 }
 
 // ==================== API Key（provider 级别）====================
@@ -298,22 +328,33 @@ async function initDatabase(): Promise<Database> {
       moduleId TEXT NOT NULL,
       code TEXT,
       createdAt TEXT NOT NULL,
+      versionName TEXT NOT NULL DEFAULT '',
+      model TEXT NOT NULL DEFAULT '',
+      isActive INTEGER NOT NULL DEFAULT 0,
       FOREIGN KEY (projectId) REFERENCES projects(id) ON DELETE CASCADE
     )
   `);
 
+  // 兼容老库：为已存在的表补齐新字段（CREATE TABLE IF NOT EXISTS 不会添加新列）
+  try {
+    database.run(`ALTER TABLE generated_app_code ADD COLUMN versionName TEXT NOT NULL DEFAULT ''`);
+  } catch {}
+  try {
+    database.run(`ALTER TABLE generated_app_code ADD COLUMN model TEXT NOT NULL DEFAULT ''`);
+  } catch {}
+  try {
+    database.run(`ALTER TABLE generated_app_code ADD COLUMN isActive INTEGER NOT NULL DEFAULT 0`);
+  } catch {}
+
+  // 老数据迁移：把每条记录标记为 active（老表里每个 module 只有一份，自然就是 active）
+  database.run(`UPDATE generated_app_code SET isActive = 1 WHERE isActive = 0 AND id IN (
+    SELECT MIN(id) FROM generated_app_code GROUP BY projectId, moduleId
+  )`);
+
+  // 旧唯一索引（如存在）删除，改为普通索引支持多版本
+  try { database.run(`DROP INDEX IF EXISTS idx_app_code_project_module`); } catch {}
+  database.run(`CREATE INDEX IF NOT EXISTS idx_app_code_project_module ON generated_app_code(projectId, moduleId)`);
   database.run(`CREATE INDEX IF NOT EXISTS idx_app_code_project ON generated_app_code(projectId)`);
-  // 加唯一索引前清理存量重复行（同 module_scripts）
-  database.run(`
-    DELETE FROM generated_app_code WHERE id NOT IN (
-      SELECT id FROM generated_app_code a1
-      WHERE a1.createdAt = (
-        SELECT MAX(a2.createdAt) FROM generated_app_code a2
-        WHERE a2.projectId = a1.projectId AND a2.moduleId = a1.moduleId
-      )
-    )
-  `);
-  database.run(`CREATE UNIQUE INDEX IF NOT EXISTS idx_app_code_project_module ON generated_app_code(projectId, moduleId)`);
 
   database.run(`
     CREATE TABLE IF NOT EXISTS prompt_templates (
@@ -367,6 +408,35 @@ async function initDatabase(): Promise<Database> {
   `);
 
   database.run(`CREATE INDEX IF NOT EXISTS idx_model_configs_prompt ON model_configs(promptTemplateId)`);
+
+  database.run(`
+    CREATE TABLE IF NOT EXISTS ai_entry_model_settings (
+      callSite TEXT PRIMARY KEY,
+      provider TEXT NOT NULL,
+      model TEXT NOT NULL,
+      updatedAt TEXT NOT NULL
+    )
+  `);
+
+  database.run(`
+    CREATE TABLE IF NOT EXISTS audience_profiles (
+      id TEXT PRIMARY KEY,
+      description TEXT NOT NULL,
+      normalizedDescription TEXT NOT NULL UNIQUE,
+      createdAt TEXT NOT NULL,
+      lastUsedAt TEXT NOT NULL
+    )
+  `);
+
+  database.run(`
+    CREATE TABLE IF NOT EXISTS global_generation_settings (
+      id TEXT PRIMARY KEY,
+      outputLanguage TEXT NOT NULL DEFAULT 'zh-CN',
+      audienceProfileId TEXT,
+      updatedAt TEXT NOT NULL,
+      FOREIGN KEY (audienceProfileId) REFERENCES audience_profiles(id) ON DELETE SET NULL
+    )
+  `);
 
   // API Key 表（provider 级别，阶段 1 新增）
   // 表结构已在阶段 1 稳定，不再 DROP，避免清空用户已配置的密钥
@@ -496,14 +566,57 @@ async function initDatabase(): Promise<Database> {
     setSchemaVersion(database, 5);
   }
 
-  // v5 → v6: Codex API 模型控制参数
-  // Codex server 已支持 model / reasoning_effort / fast_mode。
-  // 本地配置持久化默认值，创建 run 时统一透传给 /runs。
+  // v5 → v6: 项目输入源支持 PDF 与粘贴文本
   if (currentVersion < 6) {
+    safeAlter(database, `ALTER TABLE projects ADD COLUMN sourceType TEXT DEFAULT 'pdf'`, "projects.sourceType");
+    setSchemaVersion(database, 6);
+  }
+
+  // v6 → v7: 全局输出语言与可复用 Audience Description 历史
+  if (currentVersion < 7) {
+    database.run(`
+      CREATE TABLE IF NOT EXISTS audience_profiles (
+        id TEXT PRIMARY KEY,
+        description TEXT NOT NULL,
+        normalizedDescription TEXT NOT NULL UNIQUE,
+        createdAt TEXT NOT NULL,
+        lastUsedAt TEXT NOT NULL
+      )
+    `);
+    database.run(`
+      CREATE TABLE IF NOT EXISTS global_generation_settings (
+        id TEXT PRIMARY KEY,
+        outputLanguage TEXT NOT NULL DEFAULT 'zh-CN',
+        audienceProfileId TEXT,
+        updatedAt TEXT NOT NULL,
+        FOREIGN KEY (audienceProfileId) REFERENCES audience_profiles(id) ON DELETE SET NULL
+      )
+    `);
+    setSchemaVersion(database, 7);
+  }
+
+  // v7 → v8: 三个 AI 调用入口的全局模型选择，跨浏览器共享
+  if (currentVersion < 8) {
+    database.run(`
+      CREATE TABLE IF NOT EXISTS ai_entry_model_settings (
+        callSite TEXT PRIMARY KEY,
+        provider TEXT NOT NULL,
+        model TEXT NOT NULL,
+        updatedAt TEXT NOT NULL
+      )
+    `);
+    setSchemaVersion(database, 8);
+  }
+
+  // v8 → v9: 合并 main 与本地 Codex 迁移后的兼容修复
+  // 两条分支曾同时占用 v6：main 用于 projects.sourceType，本地分支用于 Codex 参数。
+  // 因此这里用 safeAlter 再补齐两边字段，确保已经处在旧 v6/v8 的本地数据库也不会漏迁移。
+  if (currentVersion < 9) {
+    safeAlter(database, `ALTER TABLE projects ADD COLUMN sourceType TEXT DEFAULT 'pdf'`, "projects.sourceType");
     safeAlter(database, `ALTER TABLE codex_configs ADD COLUMN defaultModel TEXT NOT NULL DEFAULT 'gpt-5.5'`, "codex_configs.defaultModel");
     safeAlter(database, `ALTER TABLE codex_configs ADD COLUMN defaultReasoningEffort TEXT NOT NULL DEFAULT 'medium'`, "codex_configs.defaultReasoningEffort");
     safeAlter(database, `ALTER TABLE codex_configs ADD COLUMN fastMode INTEGER NOT NULL DEFAULT 0`, "codex_configs.fastMode");
-    setSchemaVersion(database, 6);
+    setSchemaVersion(database, 9);
   }
 
   saveDatabase(database);
@@ -532,15 +645,16 @@ export async function createProject(
   directoryItems?: string,
   modules?: string,
   aiMeta?: string,
-  rawBlueprintData?: string
+  rawBlueprintData?: string,
+  sourceType: "pdf" | "text" = "pdf"
 ): Promise<Project> {
   const database = await getDatabase();
   const id = `proj-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
   const now = new Date().toISOString();
 
   database.run(
-    `INSERT INTO projects (id, name, pdfFileName, pdfData, bookTitle, bookContentText, directoryItems, modules, aiMeta, rawBlueprintData, createdAt, updatedAt)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO projects (id, name, pdfFileName, pdfData, bookTitle, bookContentText, directoryItems, modules, aiMeta, rawBlueprintData, sourceType, createdAt, updatedAt)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       id,
       name,
@@ -552,6 +666,7 @@ export async function createProject(
       modules || "",
       aiMeta || "",
       rawBlueprintData || "",
+      sourceType,
       now,
       now
     ]
@@ -570,6 +685,7 @@ export async function createProject(
     modules: modules || "",
     aiMeta: aiMeta || "",
     rawBlueprintData: rawBlueprintData || "",
+    sourceType,
     createdAt: now,
     updatedAt: now
   };
@@ -577,7 +693,7 @@ export async function createProject(
 
 export async function updateProject(
   id: string,
-  updates: Partial<Pick<Project, "name" | "bookTitle" | "bookContentText" | "directoryItems" | "modules" | "pdfFileName" | "pdfData" | "aiMeta" | "rawBlueprintData" | "executionMode" | "pdfPageOffset">>
+  updates: Partial<Pick<Project, "name" | "bookTitle" | "bookContentText" | "directoryItems" | "modules" | "pdfFileName" | "pdfData" | "aiMeta" | "rawBlueprintData" | "executionMode" | "pdfPageOffset" | "sourceType">>
 ): Promise<void> {
   const database = await getDatabase();
   const now = new Date().toISOString();
@@ -628,6 +744,10 @@ export async function updateProject(
   if (updates.pdfPageOffset !== undefined) {
     fields.push("pdfPageOffset = ?");
     values.push(updates.pdfPageOffset);
+  }
+  if (updates.sourceType !== undefined) {
+    fields.push("sourceType = ?");
+    values.push(updates.sourceType);
   }
 
   if (fields.length === 0) return;
@@ -689,6 +809,10 @@ export async function getProject(id: string): Promise<Project | null> {
       const val = idx >= 0 ? (matchingRow[idx] as number) : 0;
       return typeof val === "number" ? val : 0;
     })(),
+    sourceType: ((): "pdf" | "text" => {
+      const idx = columns.indexOf("sourceType");
+      return idx >= 0 && matchingRow[idx] === "text" ? "text" : "pdf";
+    })(),
     createdAt: matchingRow[columns.indexOf("createdAt")] as string,
     updatedAt: matchingRow[columns.indexOf("updatedAt")] as string
   };
@@ -727,6 +851,10 @@ export async function getAllProjects(): Promise<Project[]> {
       const val = idx >= 0 ? (row[idx] as number) : 0;
       return typeof val === "number" ? val : 0;
     })(),
+    sourceType: ((): "pdf" | "text" => {
+      const idx = columns.indexOf("sourceType");
+      return idx >= 0 && row[idx] === "text" ? "text" : "pdf";
+    })(),
     createdAt: row[columns.indexOf("createdAt")] as string,
     updatedAt: row[columns.indexOf("updatedAt")] as string
   }));
@@ -734,7 +862,10 @@ export async function getAllProjects(): Promise<Project[]> {
 
 export async function deleteProject(id: string): Promise<void> {
   const database = await getDatabase();
+  // 级联清理所有关联数据（sql.js 默认不启用外键级联，需手动删）
   database.run(`DELETE FROM module_scripts WHERE projectId = ?`, [id]);
+  database.run(`DELETE FROM extracted_content WHERE projectId = ?`, [id]);
+  database.run(`DELETE FROM generated_app_code WHERE projectId = ?`, [id]);
   database.run(`DELETE FROM automation_tasks WHERE projectId = ?`, [id]);
   database.run(`DELETE FROM automation_jobs WHERE projectId = ?`, [id]);
   database.run(`DELETE FROM projects WHERE id = ?`, [id]);
@@ -816,23 +947,185 @@ export async function closeDatabase(): Promise<void> {
   }
 }
 
-export async function saveGeneratedAppCode(projectId: string, moduleId: string, code: string): Promise<void> {
+export interface AppCodeVersion {
+  id: string;
+  projectId: string;
+  moduleId: string;
+  code: string;
+  createdAt: string;
+  versionName: string;
+  model: string;
+  isActive: boolean;
+}
+
+/**
+ * 保存一次新生成的 App 代码为新版本（不覆盖旧版本）。
+ * 同时把该 module 下其他版本设为 inactive，新版本为 active。
+ * versionName 形如 "切片名_模型名_2026-07-03 14:30"。
+ */
+export async function saveGeneratedAppCodeVersion(
+  projectId: string,
+  moduleId: string,
+  code: string,
+  versionName: string,
+  model: string,
+): Promise<AppCodeVersion> {
   const database = await getDatabase();
-  const id = `appcode-${projectId}-${moduleId}`;
+  const id = `appcode-${projectId}-${moduleId}-${Date.now()}`;
   const now = new Date().toISOString();
 
+  // 先把同 module 的其他版本设为 inactive
   database.run(
-    `INSERT INTO generated_app_code (id, projectId, moduleId, code, createdAt)
-     VALUES (?, ?, ?, ?, ?)
-     ON CONFLICT(projectId, moduleId) DO UPDATE SET code = excluded.code, createdAt = excluded.createdAt`,
-    [id, projectId, moduleId, code, now]
+    `UPDATE generated_app_code SET isActive = 0 WHERE projectId = ? AND moduleId = ?`,
+    [projectId, moduleId],
   );
+  // 插入新版本并标记为 active
+  database.run(
+    `INSERT INTO generated_app_code (id, projectId, moduleId, code, createdAt, versionName, model, isActive)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 1)`,
+    [id, projectId, moduleId, code, now, versionName, model],
+  );
+  saveDatabase(database);
+
+  return {
+    id,
+    projectId,
+    moduleId,
+    code,
+    createdAt: now,
+    versionName,
+    model,
+    isActive: true,
+  };
+}
+
+/**
+ * 列出某 module 下所有版本（最新在前），不含 code 正文（避免传输过大）。
+ */
+export async function listAppCodeVersions(projectId: string, moduleId: string): Promise<Omit<AppCodeVersion, 'code'>[]> {
+  const database = await getDatabase();
+  const result = database.exec(
+    `SELECT id, projectId, moduleId, createdAt, versionName, model, isActive
+     FROM generated_app_code
+     WHERE projectId = ? AND moduleId = ?
+     ORDER BY createdAt DESC`,
+    [projectId, moduleId],
+  );
+
+  if (result.length === 0) return [];
+
+  const cols = result[0].columns;
+  return result[0].values.map(row => ({
+    id: row[cols.indexOf('id')] as string,
+    projectId: row[cols.indexOf('projectId')] as string,
+    moduleId: row[cols.indexOf('moduleId')] as string,
+    createdAt: row[cols.indexOf('createdAt')] as string,
+    versionName: row[cols.indexOf('versionName')] as string,
+    model: row[cols.indexOf('model')] as string,
+    isActive: Boolean(row[cols.indexOf('isActive')]),
+  }));
+}
+
+/**
+ * 获取指定版本的完整 code。
+ */
+export async function getAppCodeVersion(versionId: string): Promise<AppCodeVersion | null> {
+  const database = await getDatabase();
+  const result = database.exec(
+    `SELECT id, projectId, moduleId, code, createdAt, versionName, model, isActive
+     FROM generated_app_code WHERE id = ?`,
+    [versionId],
+  );
+
+  if (result.length === 0 || result[0].values.length === 0) return null;
+
+  const cols = result[0].columns;
+  const row = result[0].values[0];
+  return {
+    id: row[cols.indexOf('id')] as string,
+    projectId: row[cols.indexOf('projectId')] as string,
+    moduleId: row[cols.indexOf('moduleId')] as string,
+    code: row[cols.indexOf('code')] as string,
+    createdAt: row[cols.indexOf('createdAt')] as string,
+    versionName: row[cols.indexOf('versionName')] as string,
+    model: row[cols.indexOf('model')] as string,
+    isActive: Boolean(row[cols.indexOf('isActive')]),
+  };
+}
+
+/**
+ * 删除指定版本。若删除的是 active 版本，会把同 module 最新的一条设为 active。
+ */
+export async function deleteAppCodeVersion(versionId: string): Promise<void> {
+  const database = await getDatabase();
+
+  // 先查这条记录所属的 projectId/moduleId/isActive
+  const result = database.exec(
+    `SELECT projectId, moduleId, isActive FROM generated_app_code WHERE id = ?`,
+    [versionId],
+  );
+  if (result.length === 0 || result[0].values.length === 0) return;
+
+  const cols = result[0].columns;
+  const row = result[0].values[0];
+  const projectId = row[cols.indexOf('projectId')] as string;
+  const moduleId = row[cols.indexOf('moduleId')] as string;
+  const wasActive = Boolean(row[cols.indexOf('isActive')]);
+
+  database.run(`DELETE FROM generated_app_code WHERE id = ?`, [versionId]);
+
+  // 如果删的是 active，把同 module 剩余最新一条设为 active
+  if (wasActive) {
+    database.run(
+      `UPDATE generated_app_code SET isActive = 1
+       WHERE id = (
+         SELECT id FROM generated_app_code
+         WHERE projectId = ? AND moduleId = ?
+         ORDER BY createdAt DESC LIMIT 1
+       )`,
+      [projectId, moduleId],
+    );
+  }
   saveDatabase(database);
 }
 
+/**
+ * 把指定版本设为 active（同 module 其他版本自动 inactive）。
+ */
+export async function setActiveAppCodeVersion(versionId: string): Promise<void> {
+  const database = await getDatabase();
+
+  const result = database.exec(
+    `SELECT projectId, moduleId FROM generated_app_code WHERE id = ?`,
+    [versionId],
+  );
+  if (result.length === 0 || result[0].values.length === 0) return;
+
+  const cols = result[0].columns;
+  const row = result[0].values[0];
+  const projectId = row[cols.indexOf('projectId')] as string;
+  const moduleId = row[cols.indexOf('moduleId')] as string;
+
+  database.run(
+    `UPDATE generated_app_code SET isActive = 0 WHERE projectId = ? AND moduleId = ?`,
+    [projectId, moduleId],
+  );
+  database.run(`UPDATE generated_app_code SET isActive = 1 WHERE id = ?`, [versionId]);
+  saveDatabase(database);
+}
+
+/**
+ * 兼容旧接口：返回某 module 当前 active 版本的 code（无则返回最新一条）。
+ */
 export async function getGeneratedAppCode(projectId: string, moduleId: string): Promise<string | null> {
   const database = await getDatabase();
-  const result = database.exec(`SELECT code FROM generated_app_code WHERE projectId = ? AND moduleId = ?`, [projectId, moduleId]);
+  const result = database.exec(
+    `SELECT code FROM generated_app_code
+     WHERE projectId = ? AND moduleId = ?
+     ORDER BY isActive DESC, createdAt DESC
+     LIMIT 1`,
+    [projectId, moduleId],
+  );
 
   if (result.length === 0 || result[0].values.length === 0) {
     return null;
@@ -883,6 +1176,165 @@ export async function getProjectCountStats(projectIds: string[]): Promise<Record
 }
 
 // Prompt Template functions
+export async function getGlobalGenerationSettings(): Promise<GlobalGenerationSettings> {
+  const database = await getDatabase();
+  const result = database.exec(`
+    SELECT s.outputLanguage, s.audienceProfileId, p.description, s.updatedAt
+    FROM global_generation_settings s
+    LEFT JOIN audience_profiles p ON p.id = s.audienceProfileId
+    WHERE s.id = 'global'
+  `);
+
+  if (result.length === 0 || result[0].values.length === 0) {
+    return { outputLanguage: "zh-CN", audienceProfileId: null, audienceDesc: "", updatedAt: null };
+  }
+
+  const row = result[0].values[0];
+  const language = row[0] === "zh-TW" || row[0] === "en" ? row[0] : "zh-CN";
+  return {
+    outputLanguage: language,
+    audienceProfileId: (row[1] as string | null) || null,
+    audienceDesc: (row[2] as string | null) || "",
+    updatedAt: (row[3] as string | null) || null,
+  };
+}
+
+export async function getAudienceProfiles(): Promise<AudienceProfile[]> {
+  const database = await getDatabase();
+  const result = database.exec(`
+    SELECT id, description, createdAt, lastUsedAt
+    FROM audience_profiles
+    ORDER BY lastUsedAt DESC, createdAt DESC
+  `);
+  if (result.length === 0) return [];
+  return result[0].values.map(row => ({
+    id: row[0] as string,
+    description: row[1] as string,
+    createdAt: row[2] as string,
+    lastUsedAt: row[3] as string,
+  }));
+}
+
+export async function saveGlobalGenerationSettings(data: {
+  outputLanguage: OutputLanguage;
+  audienceDesc?: string;
+}): Promise<GlobalGenerationSettings> {
+  const database = await getDatabase();
+  const outputLanguage: OutputLanguage = data.outputLanguage === "zh-TW" || data.outputLanguage === "en"
+    ? data.outputLanguage
+    : "zh-CN";
+  const description = (data.audienceDesc || "").trim();
+  const now = new Date().toISOString();
+  let audienceProfileId: string | null = null;
+
+  if (description) {
+    const normalized = normalizeAudienceDescription(description);
+    const existing = database.exec(
+      `SELECT id FROM audience_profiles WHERE normalizedDescription = ?`,
+      [normalized],
+    );
+    if (existing.length > 0 && existing[0].values.length > 0) {
+      audienceProfileId = existing[0].values[0][0] as string;
+      database.run(
+        `UPDATE audience_profiles SET description = ?, lastUsedAt = ? WHERE id = ?`,
+        [description, now, audienceProfileId],
+      );
+    } else {
+      audienceProfileId = `aud-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
+      database.run(
+        `INSERT INTO audience_profiles (id, description, normalizedDescription, createdAt, lastUsedAt) VALUES (?, ?, ?, ?, ?)`,
+        [audienceProfileId, description, normalized, now, now],
+      );
+    }
+  }
+
+  database.run(
+    `INSERT OR REPLACE INTO global_generation_settings (id, outputLanguage, audienceProfileId, updatedAt) VALUES ('global', ?, ?, ?)`,
+    [outputLanguage, audienceProfileId, now],
+  );
+  saveDatabase(database);
+  return { outputLanguage, audienceProfileId, audienceDesc: description, updatedAt: now };
+}
+
+export async function deleteAudienceProfile(id: string): Promise<boolean> {
+  const database = await getDatabase();
+  database.run(`UPDATE global_generation_settings SET audienceProfileId = NULL WHERE audienceProfileId = ?`, [id]);
+  database.run(`DELETE FROM audience_profiles WHERE id = ?`, [id]);
+  saveDatabase(database);
+  return true;
+}
+
+export async function getAiEntryModelSettings(): Promise<Record<AiEntryCallSite, AiEntryModelSetting>> {
+  const database = await getDatabase();
+  const result = database.exec(`SELECT callSite, provider, model, updatedAt FROM ai_entry_model_settings`);
+  const stored = new Map<string, AiEntryModelSetting>();
+  if (result.length > 0) {
+    for (const row of result[0].values) {
+      const callSite = row[0] as AiEntryCallSite;
+      if (AI_ENTRY_CALL_SITES.includes(callSite)) {
+        stored.set(callSite, {
+          callSite,
+          provider: row[1] as string,
+          model: row[2] as string,
+          updatedAt: row[3] as string,
+        });
+      }
+    }
+  }
+
+  return Object.fromEntries(AI_ENTRY_CALL_SITES.map(callSite => [
+    callSite,
+    stored.get(callSite) || {
+      callSite,
+      ...DEFAULT_AI_ENTRY_MODEL_SELECTION,
+      updatedAt: "",
+    },
+  ])) as Record<AiEntryCallSite, AiEntryModelSetting>;
+}
+
+export async function getAiEntryModelSetting(callSite: AiEntryCallSite): Promise<AiEntryModelSetting> {
+  const settings = await getAiEntryModelSettings();
+  return settings[callSite];
+}
+
+export async function saveAiEntryModelSetting(
+  callSite: AiEntryCallSite,
+  selection: AiEntryModelSelection,
+): Promise<AiEntryModelSetting> {
+  const database = await getDatabase();
+  const normalized = normalizeAiEntryModelSelection(selection);
+  const updatedAt = new Date().toISOString();
+  database.run(
+    `INSERT INTO ai_entry_model_settings (callSite, provider, model, updatedAt) VALUES (?, ?, ?, ?)
+     ON CONFLICT(callSite) DO UPDATE SET provider = excluded.provider, model = excluded.model, updatedAt = excluded.updatedAt`,
+    [callSite, normalized.provider, normalized.model, updatedAt],
+  );
+  saveDatabase(database);
+  return { callSite, ...normalized, updatedAt };
+}
+
+export async function bootstrapAiEntryModelSettings(
+  preferred: Partial<Record<AiEntryCallSite, AiEntryModelSelection>> = {},
+): Promise<Record<AiEntryCallSite, AiEntryModelSetting>> {
+  const database = await getDatabase();
+  const existing = database.exec(`SELECT callSite FROM ai_entry_model_settings`);
+  const existingSites = new Set(
+    existing.length > 0 ? existing[0].values.map(row => row[0] as string) : [],
+  );
+  const now = new Date().toISOString();
+
+  for (const callSite of AI_ENTRY_CALL_SITES) {
+    if (existingSites.has(callSite)) continue;
+    const selection = normalizeAiEntryModelSelection(preferred[callSite]);
+    database.run(
+      `INSERT INTO ai_entry_model_settings (callSite, provider, model, updatedAt) VALUES (?, ?, ?, ?)`,
+      [callSite, selection.provider, selection.model, now],
+    );
+  }
+  saveDatabase(database);
+  return getAiEntryModelSettings();
+}
+
 export async function getAllPromptTemplates(aiEntry?: string): Promise<PromptTemplate[]> {
   const database = await getDatabase();
   const query = aiEntry

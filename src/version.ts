@@ -12,7 +12,7 @@
 // 由 vite.config.ts 的 define 注入；tsc --noEmit 时声明可见
 declare const __BUILD_TIME__: string | undefined;
 
-export const APP_VERSION = "1.3.6";
+export const APP_VERSION = "1.3.13";
 // 构建时自动注入；兜底用于非 Vite 环境（如纯 tsc）
 export const VERSION_UPDATED_AT =
   typeof __BUILD_TIME__ !== "undefined"
@@ -22,6 +22,16 @@ export const VERSION_UPDATED_AT =
 export interface VersionEntry {
   version: string;
   updatedAt: string;
+  /**
+   * 该版本主 commit 的真实标题（通过 git log --format="%s" <hash> 获取）。
+   * 例如 "feat: persist AI workflow settings across browsers"。
+   * 不手写另一份摘要，与 git 历史保持一致。
+   */
+  note?: string;
+  /**
+   * 本次版本的具体变更内容（详细描述，可多条）。
+   * 与 note（commit 标题）互补：note 是 git 历史的标题，changes 是面向用户的变更说明。
+   */
   changes: string[];
   /**
    * 该版本对应的 git commit short hash（7 位）。
@@ -36,6 +46,96 @@ export interface VersionEntry {
  * 版本历史（最新在前）
  */
 export const VERSION_HISTORY: VersionEntry[] = [
+  {
+    version: "1.3.13",
+    updatedAt: "2026-07-03 22:32:27",
+    gitCommit: "837a98b",
+    note: "feat: enhance AI debug STATUS, fix build app preview, unify module sidebar",
+    changes: [
+      "AI Config STATUS 增强：collectOpenAIStream 解析 SSE 末尾 usage chunk；callAIByProvider 返回 {content, meta}，meta 含 continuationRounds/elapsedMs/promptTokens/completionTokens/totalTokens/finishReason；ensureCompleteHtml 累加续写轮次和 token；3 个调用点 _meta.aiMeta 透传；ApiDebugDrawer STATUS 区显示计时器/模型名/token 数/续写轮次/耗时；calling 时前端计时器每秒刷新。",
+      "修复 Build App Debug Drawer 显示 userPrompt 被截断 bug：calling 时去掉 markdown.substring(0, 5000) 截断；API 分支拿到 data._meta 时用真实 systemInstruction/userPrompt/aiMeta 覆盖 calling 时的预估值。",
+      "Build App 生成中切换切片可正常预览其他切片：isGeneratingApp 改为 generatingModuleId（区分哪个切片在生成）；渲染层只在 selectedStep5ModuleId===generatingModuleId 时显示 spinner；生成完成时 only-if stillViewingThisModule 才 setFinalCode，避免覆盖其他切片预览；setModuleAppCodes 用 targetModuleId 避免存错切片。",
+      "ModuleSidebar 组件统一 Step 3/4/5 切片列表 UI：variant prop（extract/script/build）控制状态徽章组合；build 模式下 generatingModuleId 对应切片显示 amber 闪烁「生成中」徽章。",
+      "移除 AutomationPanel：删除 Automation.tsx 文件和 Step 3 的「开始自动生成」按钮，布局调整为 flex-1 占满。",
+      "新增 todo.md：记录 9 项待办（代码质量优化层1-3、Debug 验证按钮、UI 风格确认阶段、自然语言修改 HTML、项目级风格一致性、单章节输入 UX、Prompt 模块化抽取）。",
+    ]
+  },
+  {
+    version: "1.3.12",
+    updatedAt: "2026-07-03 16:27:07",
+    gitCommit: "2f722f9",
+    note: "feat: multi-version app code management, editable code view, UI refinements",
+    changes: [
+      "AI 调用阶段 maxTokens 调整：Slice 16384→20000、Script 6144→20000（消除必然续写，token 消耗降 3-4 倍）、Build App 32000→65000（适配 qwen3.7-max/glm-5.2 上限）。",
+      "ApiDebugDrawer 去掉冗余 Mgmt 按钮；Edit 模式新增「版本」按钮，可从 Prompt Management 已保存版本中载入 systemPrompt/userPrompt 填充到编辑框（不自动保存，可继续修改）。",
+      "AIManagement 4 处渐变按钮（New Prompt / Add API Key / 2 处 Modal Save）改为实色 cyan + glow，符合 UI 规范；Prompt Management 左侧栏目名称统一为切片/脚本生成/构建应用，右侧标题用 currentGroup 保持一致。",
+      "Build App 多版本管理：generated_app_code 表新增 versionName/model/isActive 字段，移除覆盖式唯一索引改为多版本追加；新增 5 个 DB 函数（saveGeneratedAppCodeVersion/listAppCodeVersions/getAppCodeVersion/deleteAppCodeVersion/setActiveAppCodeVersion）；server.ts 新增版本列表/取版本/删版本/激活版本 4 个端点；orchestrator 自动模式同步改用新函数。",
+      "Build App 版本切换 UI：Scene Simulation Game 顶部栏新增自定义下拉版本选择器（Preview/Code tab 左侧），每行显示「模型名·时间」，hover 显示删除按钮；支持切换版本预览、删除任意版本。",
+      "Code 视图改为可编辑 textarea：Preview 基于最新 finalCode 实时渲染；新增「存为新版本」按钮，编辑后的代码可保存为 manual-edit 版本。",
+      "UI-GUIDELINE.md 更新：5.6 渐变按钮改为全面禁止；新增 6.5-6.8 沉淀 Setting 页面 UI 模式（左侧导航+右侧内容、子 tab、概览卡片网格、表格）；8 项违规点状态更新。",
+    ]
+  },
+  {
+    version: "1.3.11",
+    updatedAt: "2026-07-03 13:31:30",
+    gitCommit: "2d5cfc3",
+    note: "feat: unify AI config drawer UX across slice/script/build nodes",
+    changes: [
+      "统一三个 AI 节点的 setting 入口位置到按钮右侧：Slice 两处（首次切片、重新切片）的 Setting 齿轮从左侧移到 AI 按钮右侧，与 Script/Build 节点保持一致。",
+      "ApiDebugDrawer 新增全局生成上下文（Global Generation Context）只读显示区块，通过 buildGenerationContextBlock 拼出实际注入 System Prompt 的文本；Slice 节点显示跳过 audience 的小字说明。",
+      "ApiDebugDrawer 结构重构：Calling Model 改为可折叠（默认收起，只显示 Provider / model 摘要）；Global Context + System Prompt + User Prompt + Note 归入同一个 Prompt Configuration 容器，组头显示 Edit/Save/Cancel 操作按钮。",
+      "ApiDebugDrawer 底部 Footer 从 Edit Prompt + Prompt Mgmt 改为单个执行按钮（执行切片/生成脚本/构建应用/启动 Codex 构建），点击后关闭抽屉并触发对应 onExecute 回调。",
+      "Prompt Configuration 容器高度自适应：移除 Global Context/System Prompt/User Prompt 的 max-h 限制，内容自然撑开。",
+      "User Prompt 编辑时支持变量标签：复用 AIManagement 的双层叠加方案（透明 textarea + 高亮渲染层 + 变量按钮），getAvailableVars 和 renderPromptWithVars 从 AIManagement 导出供 ApiDebugDrawer 复用。"
+    ]
+  },
+  {
+    version: "1.3.10",
+    updatedAt: "2026-07-02 19:19:39",
+    gitCommit: "4c91524",
+    note: "fix: auto mode respects DB model settings, cascade delete, remove dead code",
+    changes: [
+      "修复自动模式（启动/恢复/重试）硬编码 deepseek-v4-flash 模型的问题：orchestrator 移除整个 model 参数透传链路，三个阶段改由 server.ts 端点统一从 ai_entry_model_settings 表读取模型，与手动模式行为一致。",
+      "修复删除项目时残留孤立数据的问题：deleteProject 补齐 extracted_content 和 generated_app_code 两张表的级联删除（sql.js 默认不启用外键级联）。",
+      "清理 callCodexRun 同步版死代码（约 110 行）：前端已改用 /api/codex-build/* 异步三步式，/api/generate-app-code 路由简化为纯 API 模式，消除范式不一致风险。",
+      "优化 Codex 轮询间隔：queued 状态改 10s（Codex 尚未开始执行），running 状态保持 3s（保留 events 进度感知），减少长任务无意义请求。"
+    ]
+  },
+  {
+    version: "1.3.9",
+    updatedAt: "2026-07-02 17:08:58",
+    gitCommit: "57b36c9",
+    note: "feat: persist AI workflow settings across browsers",
+    changes: [
+      "新增 ai_entry_model_settings 数据库表（schema v8），Slice/Script/Build 三个 AI 调用入口的 provider+model 改由服务端全局保存，解决多浏览器配置不一致问题。",
+      "新增 ai-entry-model-settings.ts 共享契约：定义 valid call sites（slice/script/build）、非空规范化、默认值（deepseek/deepseek-v4-flash）和 bootstrap 合并行为。",
+      "首次升级通过 POST /api/ai-entry-model-settings/bootstrap 把当前浏览器旧 localStorage 选择写入缺失行，之后所有浏览器读取同一份服务端配置；localStorage 仅作缓存兼容。",
+      "server.ts 三个 AI 调用入口（parse-book/generate-script/generate-app-code）在调用前从数据库解析 provider+model，避免前端显示值与实际调用值不一致。",
+      "ModelSelector/App.tsx/AIManagement 启动时触发 bootstrap，选择变更即时 PUT 到服务端；AI Management 概览从服务端加载，全新浏览器不再显示空条目。",
+      "API Debug Drawer 的 Prompt 展示改为以 AI 接口 _meta.systemInstruction/_meta.userPrompt 返回的本次实际调用值为准（之前用数据库模板冒充实际值）；尚未调用时才回退显示模板，编辑模式始终只编辑模板。",
+      "新增 tests/ai-entry-model-settings.test.ts 和 tests/debug-prompt.test.ts 覆盖共享契约和 Prompt 调试展示逻辑。",
+    ],
+  },
+  {
+    version: "1.3.8",
+    updatedAt: "2026-07-02 13:30:12 +0800",
+    gitCommit: "e500394",
+    changes: [
+      "Prompt Management 新增全局生成要求：Output Language 支持简体中文、繁体中文、英文，Audience Description 支持自由输入。",
+      "Audience Description 自动保存历史、按规范化文本去重并按最近使用排序，可从历史复用或删除。",
+      "全局生成要求统一追加到 Smart Split、Script、API Build 与 Codex Build 的最终 System Prompt，并明确覆盖 Prompt 主体中的冲突要求。",
+    ],
+  },
+  {
+    version: "1.3.7",
+    updatedAt: "2026-07-02 12:52:20 +0800",
+    gitCommit: "010adab",
+    changes: [
+      "新建项目新增 Upload PDF / Paste Text 输入来源选择，并持久化 sourceType。",
+      "Paste Text 明确限定为单章节教材：不识别目录、不执行智能切片，创建唯一默认模块后跳过 Preview 与 Slice，直接进入 Extract。",
+      "PDF 与 Text 使用独立提取适配器，但统一写入 extracted_content，后续 Script 与 Build App 沿用现有数据契约。",
+    ],
+  },
   {
     version: "1.3.6",
     updatedAt: "2026-07-01 14:41:19",

@@ -23,7 +23,7 @@ import {
   getTasksForSlice,
   saveExtractedContent,
   saveModuleScript,
-  saveGeneratedAppCode,
+  saveGeneratedAppCodeVersion,
   type AutomationJob,
   type AutomationTask,
   type AutomationTaskStage,
@@ -37,6 +37,7 @@ import {
   trimExtractedContent,
   type PageRef,
 } from "./shared/textbookMatcher.js";
+import { extractTextModuleContent } from "./shared/textSource.js";
 
 // ==================== 类型 ====================
 
@@ -266,7 +267,6 @@ async function runSliceExtract(
   slice: SliceMeta,
   directoryItems: SimpleDirItem[],
   hasPdf: boolean,
-  model: string,
   project?: any,
   existingExtracts?: { moduleId: string; content: string }[]
 ): Promise<{ extracted: boolean; content: string }> {
@@ -383,8 +383,36 @@ async function runSliceExtract(
         await saveExtractedContent(projectId, slice.id, extractedContent);
       });
     }
+  } else if (proj?.sourceType === "text" && proj.bookContentText?.trim()) {
+    const allExtracts = existingExtracts ?? (await (await import("./database.js")).getExtractedContents(projectId));
+    const matchedExtract = allExtracts.find(e => e.moduleId === slice.id);
+    if (matchedExtract?.content) {
+      extractedContent = matchedExtract.content;
+      const existingTasks = await getTasksForSlice(jobId, slice.id);
+      let skipTask = existingTasks.find(t => t.stage === "extract") || null;
+      if (!skipTask) {
+        skipTask = await createAutomationTask({
+          jobId, projectId, moduleId: slice.id, sliceId: slice.sliceId || null, sliceTitle: slice.title, stage: "extract",
+        });
+      }
+      await updateAutomationTask(skipTask.id, { status: "skipped", finishedAt: new Date().toISOString() });
+      emit(jobId, { event: "task_complete", data: { taskId: skipTask.id, moduleId: slice.id, sliceId: slice.sliceId, stage: "extract", status: "skipped" } });
+    } else {
+      const existingTasks = await getTasksForSlice(jobId, slice.id);
+      const extractTask = existingTasks.find(t => t.stage === "extract") || null;
+      await runTaskWithRetry(jobId, projectId, slice, "extract", extractTask, async () => {
+        const result = extractTextModuleContent({
+          fullText: proj.bookContentText,
+          module: slice,
+          directoryItems,
+        });
+        extractedContent = result.content.trim();
+        if (!extractedContent) throw new Error("粘贴文本提取内容为空");
+        await saveExtractedContent(projectId, slice.id, extractedContent);
+      });
+    }
   } else {
-    // 无 PDF（模板书），跳过提取，使用默认内容
+    // 无可用教材来源（模板书），跳过提取，使用默认内容
     const skipTask = await createAutomationTask({
       jobId, projectId, moduleId: slice.id, sliceId: slice.sliceId || null, sliceTitle: slice.title, stage: "extract",
     });
@@ -400,8 +428,7 @@ async function runSliceScript(
   projectId: string,
   bookTitle: string,
   slice: SliceMeta,
-  extractedContent: string,
-  model: string
+  extractedContent: string
 ): Promise<{ scripted: boolean; markdown: string }> {
   const job = await getAutomationJob(jobId);
   if (job && (job.status === "cancelled" || job.status === "paused")) {
@@ -483,8 +510,7 @@ async function runSliceAppCode(
   projectId: string,
   bookTitle: string,
   slice: SliceMeta,
-  scriptMarkdown: string,
-  model: string
+  scriptMarkdown: string
 ): Promise<{ built: boolean }> {
   const job = await getAutomationJob(jobId);
   if (job && (job.status === "cancelled" || job.status === "paused")) {
@@ -542,7 +568,6 @@ async function runSliceAppCode(
       chapterTitle: `${slice.chapterIndex || ""} · ${slice.title}`,
       coveredChapters: slice.coveredChapters || "",
       scriptMarkdown: finalMarkdown,
-      model,
       systemPrompt: appPrompt.systemPrompt,
       userPromptTemplate: appPrompt.userPromptTemplate,
     });
@@ -550,7 +575,13 @@ async function runSliceAppCode(
     const code = result.code || "";
     if (!code) throw new Error("AI 未返回 HTML 代码");
 
-    await saveGeneratedAppCode(projectId, slice.id, code);
+    // 自动模式：构造版本名（切片名_模型名_时间），model 从 result 取（若 generate-app-code 返回）
+    const autoModel = typeof result.model === "string" ? result.model : "auto";
+    const safeSliceTitle = (slice.title || slice.id).replace(/[\\/:*?"<>|]/g, "").slice(0, 30);
+    const safeModel = (autoModel || "auto").replace(/[\\/:*?"<>|]/g, "").slice(0, 30);
+    const ts = new Date().toLocaleString("zh-CN", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }).replace(/[\/\s:]/g, "");
+    const autoVersionName = `${safeSliceTitle}_${safeModel}_${ts}`;
+    await saveGeneratedAppCodeVersion(projectId, slice.id, code, autoVersionName, autoModel);
   });
 
   return { built: true };
@@ -566,15 +597,14 @@ async function runSlicePipeline(
   bookTitle: string,
   slice: SliceMeta,
   directoryItems: SimpleDirItem[],
-  hasPdf: boolean,
-  model: string
+  hasPdf: boolean
 ): Promise<{ extracted: boolean; scripted: boolean; built: boolean }> {
   const job = await getAutomationJob(jobId);
   if (job && (job.status === "cancelled" || job.status === "paused")) {
     return { extracted: false, scripted: false, built: false };
   }
 
-  const { extracted, content } = await runSliceExtract(jobId, projectId, bookTitle, slice, directoryItems, hasPdf, model);
+  const { extracted, content } = await runSliceExtract(jobId, projectId, bookTitle, slice, directoryItems, hasPdf);
   if (!extracted) return { extracted: false, scripted: false, built: false };
 
   const job2 = await getAutomationJob(jobId);
@@ -582,7 +612,7 @@ async function runSlicePipeline(
     return { extracted: true, scripted: false, built: false };
   }
 
-  const { scripted, markdown } = await runSliceScript(jobId, projectId, bookTitle, slice, content, model);
+  const { scripted, markdown } = await runSliceScript(jobId, projectId, bookTitle, slice, content);
   if (!scripted) return { extracted: true, scripted: false, built: false };
 
   const job3 = await getAutomationJob(jobId);
@@ -590,7 +620,7 @@ async function runSlicePipeline(
     return { extracted: true, scripted: true, built: false };
   }
 
-  const { built } = await runSliceAppCode(jobId, projectId, bookTitle, slice, markdown, model);
+  const { built } = await runSliceAppCode(jobId, projectId, bookTitle, slice, markdown);
   return { extracted: true, scripted: true, built };
 }
 
@@ -626,6 +656,7 @@ async function ensureModulesGenerated(
   const result = await internalPost("/api/parse-book", {
     title: project.bookTitle || project.name || "未命名教材",
     fullText: project.bookContentText || "",
+    sourceType: project.sourceType || "pdf",
     directoryStructure: directoryItems,
     systemPrompt: smartSplitPrompt.systemPrompt,
     userPromptTemplate: smartSplitPrompt.userPromptTemplate,
@@ -659,14 +690,13 @@ async function ensureModulesGenerated(
 
 export async function startAutomationJob(
   projectId: string,
-  options: { concurrency?: number; model?: string } = {}
+  options: { concurrency?: number } = {}
 ): Promise<AutomationJob> {
   const project = await getProject(projectId);
   if (!project) throw new Error("项目不存在");
 
   const directoryItems = parseDirectoryItems(project.directoryItems);
   const hasPdf = !!(project.pdfFileName && project.pdfData);
-  const model = options.model || "deepseek-v4-flash";
 
   // 复用最近一个未完成的 Job（断点续传），否则创建新 Job
   let job = await getLatestAutomationJob(projectId);
@@ -689,7 +719,7 @@ export async function startAutomationJob(
       // 更新 Job 的 totalSlices
       await updateAutomationJob(job!.id, { totalSlices: slices.length });
 
-      await runJobLoop(job!.id, projectId, project.bookTitle, slices, directoryItems, hasPdf, model);
+      await runJobLoop(job!.id, projectId, project.bookTitle, slices, directoryItems, hasPdf);
     } catch (err: any) {
       console.error(`[orchestrator] job ${job!.id} crashed:`, err);
       await updateAutomationJob(job!.id, {
@@ -710,8 +740,7 @@ async function runJobLoop(
   bookTitle: string,
   slices: SliceMeta[],
   directoryItems: SimpleDirItem[],
-  hasPdf: boolean,
-  model: string
+  hasPdf: boolean
 ): Promise<void> {
   const job = await getAutomationJob(jobId);
   if (!job) return;
@@ -759,7 +788,7 @@ async function runJobLoop(
     emit(jobId, { event: "slice_start", data: { jobId, moduleId: slice.id, sliceId: slice.sliceId, title: slice.title, stage: "extract" } });
 
     try {
-      const { extracted, content } = await runSliceExtract(jobId, projectId, bookTitle, slice, directoryItems, hasPdf, model, projectForExtract, allExistingExtracts);
+      const { extracted, content } = await runSliceExtract(jobId, projectId, bookTitle, slice, directoryItems, hasPdf, projectForExtract, allExistingExtracts);
       if (extracted) {
         succeededExtract.push({ slice, content: content || matchedExtract?.content || "" });
       } else {
@@ -785,7 +814,7 @@ async function runJobLoop(
     emit(jobId, { event: "slice_start", data: { jobId, moduleId: slice.id, sliceId: slice.sliceId, title: slice.title, stage: "script" } });
 
     try {
-      const { scripted, markdown } = await runSliceScript(jobId, projectId, bookTitle, slice, content, model);
+      const { scripted, markdown } = await runSliceScript(jobId, projectId, bookTitle, slice, content);
       if (scripted) {
         succeededScript.push({ slice, markdown });
       } else {
@@ -809,7 +838,7 @@ async function runJobLoop(
     emit(jobId, { event: "slice_start", data: { jobId, moduleId: slice.id, sliceId: slice.sliceId, title: slice.title, stage: "app-code" } });
 
     try {
-      const { built } = await runSliceAppCode(jobId, projectId, bookTitle, slice, markdown, model);
+      const { built } = await runSliceAppCode(jobId, projectId, bookTitle, slice, markdown);
       if (built) {
         completed += 1;
       } else {
@@ -874,7 +903,7 @@ export async function resumeJob(jobId: string): Promise<void> {
 
   await updateAutomationJob(jobId, { status: "running", finishedAt: null });
 
-  runJobLoop(jobId, job.projectId, project.bookTitle, slices, directoryItems, hasPdf, "deepseek-v4-flash").catch(err => {
+  runJobLoop(jobId, job.projectId, project.bookTitle, slices, directoryItems, hasPdf).catch(err => {
     console.error(`[orchestrator] job ${jobId} resume crashed:`, err);
   });
 }
@@ -905,7 +934,7 @@ export async function retryTask(taskId: string): Promise<void> {
   await updateAutomationTask(taskId, { status: "pending", attempts: 0, error: null, startedAt: null, finishedAt: null });
 
   // 单切片重跑（从失败阶段开始）
-  runSlicePipeline(task.jobId, task.projectId, project.bookTitle, slice, directoryItems, hasPdf, "deepseek-v4-flash")
+  runSlicePipeline(task.jobId, task.projectId, project.bookTitle, slice, directoryItems, hasPdf)
     .then(async () => {
       // 重新统计
       const tasks = await getAutomationTasksByJob(task.jobId);
