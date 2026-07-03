@@ -3237,14 +3237,14 @@ ${script.conclusion}
                       </span>
                       <span className="flex items-center gap-1 text-xs">
                         <span className={`inline-block w-2 h-2 rounded-full ${
-                          aiMeta.status === 'success' ? 'bg-green-400 shadow-[0_0_6px_rgba(74,222,128,0.6)]' :
+                          aiMeta.status === 'success' ? 'bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.6)]' :
                           aiMeta.status === 'fail' ? 'bg-red-400 shadow-[0_0_6px_rgba(248,113,113,0.6)]' :
-                          'bg-yellow-400'
+                          'bg-amber-400'
                         }`}></span>
                         <span className={
-                          aiMeta.status === 'success' ? 'text-green-400' :
+                          aiMeta.status === 'success' ? 'text-emerald-400' :
                           aiMeta.status === 'fail' ? 'text-red-400' :
-                          'text-yellow-400'
+                          'text-amber-400'
                         }>
                           {aiMeta.status === 'success' ? 'Success' : aiMeta.status === 'fail' ? 'Fail' : 'Pending'}
                         </span>

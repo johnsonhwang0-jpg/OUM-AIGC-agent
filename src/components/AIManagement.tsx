@@ -760,7 +760,7 @@ export function PromptTab({ language }: { language: "zh" | "en" }) {
                 id="global-output-language"
                 value={outputLanguage}
                 onChange={event => setOutputLanguage(event.target.value as OutputLanguage)}
-                className="w-full rounded-lg border border-white/10 bg-[#11111b] px-3 py-2.5 text-sm text-slate-100 outline-none focus:border-purple-400"
+                className="w-full rounded-lg border border-white/10 bg-[#050508] px-3 py-2.5 text-sm text-slate-100 outline-none focus:border-purple-400"
               >
                 <option value="zh-CN">简体中文</option>
                 <option value="zh-TW">繁體中文</option>
@@ -964,7 +964,7 @@ export function PromptTab({ language }: { language: "zh" | "en" }) {
       {/* Edit Modal */}
       {showEditModal && editingPrompt && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
-          <div className="bg-[#1a1a2e] border border-white/10 rounded-2xl w-full max-w-3xl max-h-[85vh] flex flex-col shadow-2xl">
+          <div className="bg-[#0a0a0f] border border-white/10 rounded-2xl w-full max-w-3xl max-h-[85vh] flex flex-col shadow-2xl">
             {/* Modal Header */}
             <div className="flex items-center justify-between px-6 py-4 border-b border-white/10">
               <h2 className="text-lg font-bold flex items-center gap-2">
@@ -1477,7 +1477,7 @@ export function ModelTab({ language }: { language: "zh" | "en" }) {
       {/* Edit Modal */}
       {showEditModal && editing && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
-          <div className="bg-[#1a1a2e] border border-white/10 rounded-2xl w-full max-w-2xl max-h-[85vh] flex flex-col shadow-2xl">
+          <div className="bg-[#0a0a0f] border border-white/10 rounded-2xl w-full max-w-2xl max-h-[85vh] flex flex-col shadow-2xl">
             <div className="flex items-center justify-between px-6 py-4 border-b border-white/10">
               <h2 className="text-lg font-bold">
                 {editing.id ? t("编辑 API Key", "Edit API Key") : t("添加 API Key", "Add API Key")}

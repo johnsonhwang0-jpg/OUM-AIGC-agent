@@ -304,7 +304,7 @@ function ModelSelectorDropdown({
   providerConfig,
 }: DropdownProps) {
   return (
-    <div className="absolute right-0 top-full mt-1 z-50 w-72 bg-[#0a0a12] border border-white/15 rounded-lg shadow-2xl shadow-black/50 overflow-hidden">
+    <div className="absolute right-0 top-full mt-1 z-50 w-72 bg-[#0a0a0f] border border-white/15 rounded-lg shadow-2xl shadow-black/50 overflow-hidden">
       {/* Provider 选择 */}
       <div className="p-3 border-b border-white/10">
         <div className="text-[10px] font-mono text-slate-500 mb-2 uppercase tracking-wider">

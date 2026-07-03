@@ -557,7 +557,7 @@ const ApiDebugDrawer: React.FC<ApiDebugDrawerProps> = ({
           <button
             onClick={handleExecute}
             disabled={editing || saving}
-            className="w-full px-4 py-2.5 rounded-lg bg-gradient-to-r from-cyan-500/20 to-purple-500/20 border border-cyan-500/30 text-cyan-300 text-xs font-semibold hover:from-cyan-500/30 hover:to-purple-500/30 transition cursor-pointer flex items-center justify-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed"
+            className="w-full px-4 py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-600 text-white text-sm font-bold border border-cyan-400/25 shadow-[0_0_15px_rgba(6,182,212,0.3)] transition cursor-pointer flex items-center justify-center gap-2 disabled:opacity-35 disabled:shadow-none disabled:cursor-not-allowed"
           >
             <Play className="w-3.5 h-3.5" />
             {executeLabel}
