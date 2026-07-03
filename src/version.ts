@@ -48,9 +48,9 @@ export interface VersionEntry {
 export const VERSION_HISTORY: VersionEntry[] = [
   {
     version: "1.3.12",
-    updatedAt: "",
-    gitCommit: "",
-    note: "",
+    updatedAt: "2026-07-03 16:27:07",
+    gitCommit: "2f722f9",
+    note: "feat: multi-version app code management, editable code view, UI refinements",
     changes: [
       "AI 调用阶段 maxTokens 调整：Slice 16384→20000、Script 6144→20000（消除必然续写，token 消耗降 3-4 倍）、Build App 32000→65000（适配 qwen3.7-max/glm-5.2 上限）。",
       "ApiDebugDrawer 去掉冗余 Mgmt 按钮；Edit 模式新增「版本」按钮，可从 Prompt Management 已保存版本中载入 systemPrompt/userPrompt 填充到编辑框（不自动保存，可继续修改）。",
