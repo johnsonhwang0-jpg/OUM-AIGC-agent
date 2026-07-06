@@ -48,8 +48,9 @@ export interface VersionEntry {
 export const VERSION_HISTORY: VersionEntry[] = [
   {
     version: "1.3.14",
-    updatedAt: "",
-    gitCommit: "",
+    updatedAt: "2026-07-06 12:00:25 +0800",
+    gitCommit: "67ec096",
+    note: "feat: finalize codex integration and runtime hardening",
     changes: [
       "Codex server 全量接入：支持 model、reasoning_effort、fast_mode 参数持久化与运行时透传，前端配置页和 Debug Drawer 显示本次 Codex run 参数。",
       "增强本地运行稳定性：新增 stdio、HTTP socket 与进程级 EPIPE/ECONNRESET 防护，并将项目详情日志改为摘要化、单行化，避免大响应或断连导致 Node 进程退出。",
