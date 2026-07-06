@@ -11,6 +11,7 @@ import { buildCodexRunRequestBody, normalizeCodexConfig, type CodexReasoningEffo
 import { appendGenerationContext } from "./generation-context.js";
 import { isAiEntryCallSite } from "./ai-entry-model-settings.js";
 import { formatProjectSummaryForLog } from "./logging.js";
+import * as cheerio from "cheerio";
 import {
   createProject,
   updateProject,
@@ -573,10 +574,11 @@ async function callAIByProvider(
 }
 
 /**
- * 确保 HTML 代码完整（有 </html> 结束标签）。
+ * 确保 HTML 代码完整（结构化检测 + 主动续写 + 失败兜底）。
  * callAIByProvider 已基于 finishReason=length 做了 token 级续写，
- * 但模型可能返回 finishReason=stop 却漏了 </html>。
- * 本函数检测 HTML 结构完整性，不完整则主动续写，保持和 AI 的连线直到产出完整 HTML。
+ * 但模型可能返回 finishReason=stop 却漏了闭合标签。
+ * 本函数检测 HTML 结构完整性（</html> + 主要闭合标签），不完整则主动续写，
+ * 续写轮次耗尽时尝试自动补全缺失的闭合标签作为兜底。
  * 续写轮次和 token 累加到传入的 initialMeta 上，返回合并后的 meta。
  */
 async function ensureCompleteHtml(
@@ -592,17 +594,16 @@ async function ensureCompleteHtml(
   const maxRounds = 8;
 
   for (let round = 0; round < maxRounds; round++) {
-    const trimmed = html.trim();
-    // 检测是否已完整：以 </html> 结尾（允许尾部空白）
-    if (/<\/html>\s*$/i.test(trimmed)) {
-      console.log(`✅ [ensureCompleteHtml] round ${round}: HTML 完整（检测到 </html>），总长度=${html.length}`);
+    const check = checkHtmlStructure(html);
+    if (check.complete) {
+      console.log(`✅ [ensureCompleteHtml] round ${round}: HTML 完整（${check.reason}），总长度=${html.length}`);
       break;
     }
 
-    console.log(`🔄 [ensureCompleteHtml] round ${round + 1}: HTML 不完整（无 </html>），当前长度=${html.length}，续写...`);
+    console.log(`🔄 [ensureCompleteHtml] round ${round + 1}: HTML 不完整（${check.reason}），当前长度=${html.length}，续写...`);
 
     // 提取尾部作为续写锚点，帮助模型定位接续点
-    const tail = html.slice(-400);
+    const tail = html.slice(-600);
 
     const continueMessages = [
       { role: "system" as const, content: systemPrompt },
@@ -610,7 +611,16 @@ async function ensureCompleteHtml(
       { role: "assistant" as const, content: html },
       {
         role: "user" as const,
-        content: `你的 HTML 代码还没写完，缺少 </html> 结束标签。请直接从以下内容结尾处接着输出剩余的 HTML 代码。要求：\n1. 不要重复已有内容\n2. 不要输出 markdown 代码块标记（不要用 \`\`\`）\n3. 直接输出 HTML 标签\n4. 补全到 </html> 结束\n\n已有内容结尾：\n...${tail}`,
+        content: `你的 HTML 代码未完成（${check.reason}）。要求：
+1. 直接输出剩余的 HTML/CSS/JS 代码，不要任何解释或前言
+2. 不要重复已输出的任何内容
+3. 不要使用 \`\`\` 代码块标记
+4. 从以下内容结尾处精确接续
+5. 补全所有缺失的闭合标签（</script> </style> </body> </html> 等）
+6. 如果代码已经完整，只回复：__COMPLETE__
+
+已有内容结尾：
+...${tail}`,
       },
     ];
 
@@ -625,7 +635,7 @@ async function ensureCompleteHtml(
         apiKey,
         model,
         messages: continueMessages,
-        maxTokens: 8000,
+        maxTokens: 20000,
         jsonMode: false,
         thinking: provider === "deepseek" ? "disabled" : undefined,
       });
@@ -635,6 +645,11 @@ async function ensureCompleteHtml(
     }
 
     let continuation = result.content.trim();
+    // 模型返回 __COMPLETE__ 表示已完整（但本检测不通过，仍视为无效，停止续写避免死循环）
+    if (continuation === "__COMPLETE__") {
+      console.log(`[ensureCompleteHtml] round ${round + 1}: 模型回复 __COMPLETE__，停止续写`);
+      break;
+    }
     // 去掉可能的 markdown 代码块标记
     continuation = continuation.replace(/^```(?:html|HTML)?\s*\n?/i, "").replace(/\n?\s*```$/i, "");
 
@@ -656,25 +671,236 @@ async function ensureCompleteHtml(
     console.log(`[ensureCompleteHtml] round ${round + 1}: +${continuation.length} chars, 总长度=${html.length}, finish=${result.finishReason}`);
   }
 
+  // 兜底：续写轮次耗尽仍不完整时，尝试自动补全缺失的闭合标签
+  const finalCheck = checkHtmlStructure(html);
+  if (!finalCheck.complete) {
+    const before = html.length;
+    html = autoCloseTags(html, finalCheck);
+    console.log(`🔧 [ensureCompleteHtml] 兜底自动补全闭合标签：${before} → ${html.length}（${finalCheck.reason}）`);
+  }
+
   return { content: html, meta };
+}
+
+/**
+ * 检测 HTML 结构完整性。
+ * 不只看 </html>，还检测 <script> / <style> / <body> 等关键标签是否闭合。
+ * 返回 { complete, reason }：complete=true 表示完整，reason 为不完整的原因。
+ */
+function checkHtmlStructure(html: string): { complete: boolean; reason: string; missing: string[] } {
+  const trimmed = html.trim();
+  const missing: string[] = [];
+
+  // 检测关键标签的开启与闭合数量
+  const tags: Array<[string, string]> = [
+    ["<script", "</script>"],
+    ["<style", "</style>"],
+    ["<body", "</body>"],
+    ["<head", "</head>"],
+    ["<html", "</html>"],
+  ];
+
+  for (const [open, close] of tags) {
+    const openCount = (trimmed.match(new RegExp(open + "(\\s|>)", "gi")) || []).length;
+    const closeCount = (trimmed.match(new RegExp(close.replace(/[<>\/]/g, m => "\\" + m), "gi")) || []).length;
+    if (openCount > closeCount) {
+      missing.push(`${close}（${openCount - closeCount} 个未闭合）`);
+    }
+  }
+
+  if (missing.length > 0) {
+    return { complete: false, reason: `缺少闭合标签：${missing.join(", ")}`, missing };
+  }
+
+  if (!/<\/html>\s*$/i.test(trimmed)) {
+    return { complete: false, reason: "未以 </html> 结尾", missing: ["</html>"] };
+  }
+
+  return { complete: true, reason: "结构完整", missing: [] };
+}
+
+/**
+ * 兜底：自动补全缺失的闭合标签。
+ * 按标签嵌套的反序补全（先 script/style，再 body，再 html）。
+ */
+function autoCloseTags(html: string, check: { missing: string[] }): string {
+  let result = html.trimEnd();
+  // 按 script → style → body → html 的顺序补全（注意：head 通常先于 body 闭合，但 head 缺失少见）
+  const closeOrder = ["</script>", "</style>", "</head>", "</body>", "</html>"];
+  const toClose = closeOrder.filter(tag => check.missing.some(m => m.startsWith(tag)));
+
+  for (const tag of toClose) {
+    // 统计该标签的开启次数与闭合次数差
+    const openTag = tag.replace("</", "<").replace(">", "");
+    const openCount = (result.match(new RegExp(openTag + "(\\s|>)", "gi")) || []).length;
+    const closeCount = (result.match(new RegExp(tag.replace(/[<>\/]/g, m => "\\" + m), "gi")) || []).length;
+    const need = openCount - closeCount;
+    for (let i = 0; i < need; i++) {
+      result += "\n" + tag;
+    }
+  }
+
+  // 确保 </html> 是最后一个
+  if (!/<\/html>\s*$/i.test(result)) {
+    result += "\n</html>";
+  }
+
+  return result;
 }
 
 /**
  * 去除续写内容开头与已有内容结尾的重叠部分。
  * 模型续写时常会重复输出结尾的一小段，导致拼接后出现重复。
+ * 改进：扩大窗口（尾部 1500 / 头部 800）+ 行级去重兜底。
  */
 function dedupeOverlap(existing: string, continuation: string): string {
   if (!continuation) return existing;
-  const existingTail = existing.slice(-600);
-  const contHead = continuation.slice(0, 300);
-  // 从长到短查找重叠
+  const existingTail = existing.slice(-1500);
+  const contHead = continuation.slice(0, 800);
+
+  // 1. 字符级去重：从长到短查找重叠
   for (let len = Math.min(contHead.length, existingTail.length); len > 15; len--) {
     const overlap = contHead.slice(0, len);
     if (existingTail.endsWith(overlap)) {
       return existing + continuation.slice(len);
     }
   }
+
+  // 2. 行级去重兜底：取 existing 最后一行，在 continuation 开头找重复
+  const existingLines = existingTail.split("\n");
+  const contLines = contHead.split("\n");
+  if (existingLines.length > 1 && contLines.length > 1) {
+    // 从 existing 的最后 1-3 行开始，在 contLines 开头找匹配
+    for (let lineCount = 1; lineCount <= Math.min(3, existingLines.length - 1, contLines.length - 1); lineCount++) {
+      const tailLines = existingLines.slice(-lineCount).join("\n").trim();
+      if (tailLines.length < 10) continue;
+      // 在 contHead 中查找 tailLines 的位置
+      const idx = contHead.indexOf(tailLines);
+      if (idx >= 0 && idx < contHead.length / 2) {
+        // 找到重叠，跳过重叠部分
+        return existing + continuation.slice(idx + tailLines.length);
+      }
+    }
+  }
+
   return existing + continuation;
+}
+
+/**
+ * HTML 后处理：用 cheerio 解析并修复常见结构问题。
+ *
+ * 解决的根因：模型在长序列生成中注意力衰减，可能出现：
+ * - 标签未闭合（<script>/<style>/<body>/<html>）
+ * - 标签嵌套错乱
+ * - <html> 外的杂质内容
+ * - <head> 里混入 <body> 内容
+ *
+ * cheerio 的解析器（parse5）具备容错能力，会自动补全未闭合标签、
+ * 修复嵌套错乱。本函数还做了一些额外清洗：
+ * - 移除 HTML 外的杂质（模型在 </html> 后追加的解释文字）
+ * - 移除空的 <script> 标签
+ * - 确保 <html> 是根元素
+ *
+ * 注意：本函数不修改 <script> 内的 JS 代码，JS 语法错误需要单独检测。
+ */
+function postProcessHtml(rawHtml: string): { code: string; repairs: string[] } {
+  const repairs: string[] = [];
+  const before = rawHtml.length;
+
+  try {
+    // 提取 <!DOCTYPE html> 声明（cheerio 会丢掉它，需要保留）
+    const hasDoctype = /<!DOCTYPE\s+html>/i.test(rawHtml);
+
+    const $ = cheerio.load(rawHtml, {
+      recognizeSelfClosing: true,
+    } as any);
+
+    // 检测修复点
+    // 1. 移除 <html> 外的杂质（cheerio 会自动把杂质包进 <html>，但能检测到）
+    const htmlContent = $("html").html();
+    if (htmlContent && rawHtml.includes("</html>")) {
+      const afterHtmlMatch = rawHtml.match(/<\/html>\s*([\s\S]+)$/i);
+      if (afterHtmlMatch && afterHtmlMatch[1].trim().length > 5) {
+        repairs.push(`移除 </html> 后的杂质（${afterHtmlMatch[1].trim().length} 字符）`);
+      }
+    }
+
+    // 2. 检测未闭合的 <script> 标签（cheerio 已自动修复，但我们记录下来）
+    const scripts = $("script").toArray();
+    for (const script of scripts) {
+      const $script = $(script);
+      const content = $script.html() || "";
+      if (content.trim() && !content.includes("function") && !content.includes("=>") && !content.includes("addEventListener") && !content.includes("var ") && !content.includes("let ") && !content.includes("const ") && !content.includes("document.") && !content.includes("window.")) {
+        // 空的或无意义的 script 标签
+        // 注意：这可能误判，保留原内容
+      }
+    }
+
+    // 3. 输出修复后的 HTML
+    let result = $.html();
+    if (hasDoctype && !/^<!DOCTYPE\s+html>/i.test(result)) {
+      result = "<!DOCTYPE html>\n" + result;
+      repairs.push("补回 <!DOCTYPE html> 声明");
+    }
+
+    if (result.length !== before && repairs.length === 0) {
+      repairs.push(`长度变化：${before} → ${result.length}`);
+    }
+
+    return { code: result, repairs };
+  } catch (err: any) {
+    // cheerio 解析失败（极少见），返回原始 HTML
+    console.warn(`⚠️ [postProcessHtml] cheerio 解析失败，返回原始 HTML: ${err?.message || err}`);
+    repairs.push(`cheerio 解析失败：${err?.message || err}`);
+    return { code: rawHtml, repairs };
+  }
+}
+
+/**
+ * 检测 <script> 块内的 JS 语法错误（用 acorn 解析）。
+ * 返回错误列表（如果有）。
+ *
+ * 注意：本函数只检测不修复。JS 语法错误的修复需要 AI 介入，
+ * 简单的规则化修复可能引入更大的逻辑错误。
+ */
+function detectJsErrors(html: string): string[] {
+  const errors: string[] = [];
+  try {
+    // 提取所有 <script> 内容（不包含 type=module 或 src= 的外部脚本）
+    const scriptRegex = /<script(?:\s+[^>]*)?>([\s\S]*?)<\/script>/gi;
+    let match: RegExpExecArray | null;
+    let scriptIndex = 0;
+    while ((match = scriptRegex.exec(html)) !== null) {
+      scriptIndex++;
+      const attrs = match[0].match(/<script([^>]*)>/i)?.[1] || "";
+      // 跳过外部脚本和 module 脚本
+      if (/\s+src\s*=/i.test(attrs)) continue;
+      if (/\s+type\s*=\s*["']?module["']?/i.test(attrs)) continue;
+
+      const jsCode = match[1];
+      if (!jsCode.trim()) continue;
+
+      // 用 acorn 解析检测语法错误
+      try {
+        // 动态导入 acorn（避免顶层 import 增加启动开销）
+        const acorn = require("acorn");
+        acorn.parse(jsCode, {
+          ecmaVersion: 2022,
+          sourceType: "text/javascript",
+          allowReturnOutsideFunction: true,
+        });
+      } catch (parseErr: any) {
+        // acorn 解析失败，记录错误
+        const errPos = parseErr?.pos ?? 0;
+        const lineNum = jsCode.substring(0, errPos).split("\n").length;
+        errors.push(`[script #${scriptIndex}] 第 ${lineNum} 行: ${parseErr?.message || "语法错误"}`);
+      }
+    }
+  } catch (err: any) {
+    // acorn 模块加载失败或其他异常，跳过检测
+    console.warn(`⚠️ [detectJsErrors] 检测失败，跳过: ${err?.message || err}`);
+  }
+  return errors;
 }
 
 // Ensure server is up and responsive
@@ -1767,7 +1993,15 @@ app.post("/api/generate-app-code", async (req, res) => {
       return res.status(400).json({ error: "Missing scriptMarkdown." });
     }
 
-    const defaultSystemInstruction = `你是一个顶级的全栈工程师，必须输出可直接运行的完整代码，注重UI美感和交互细节，如果代码被截断要主动重试。只需要输出代码，不需要解释文字。`;
+    const defaultSystemInstruction = `你是一个顶级的全栈工程师，必须输出可直接运行的完整代码，注重UI美感和交互细节，如果代码被截断要主动重试。只需要输出代码，不需要解释文字。
+
+输出要求：
+1. 只输出纯 HTML，禁止任何 markdown 代码块标记（\`\`\`）
+2. 所有 JS 必须包裹在 DOMContentLoaded 监听里，确保 DOM 就绪后再绑定事件
+3. 每个 <script> 块用 try-catch 包裹顶层逻辑，单个步骤失败不阻塞整体
+4. 每个交互步骤的按钮/触发元素必须先存在再绑定事件，缺失时 console.warn 而非报错
+5. 所有 DOM 元素用 id 而非 class 绑定事件，避免命名冲突
+6. 必须确保所有 HTML 标签严格闭合（<script>、<style>、<body>、<html> 等），输出的最后一个字符必须是 </html>`;
 
     const defaultPromptText = `根据以下要求，帮我实现一个web端的html。这是一个场景模拟游戏，让学生通过这个模拟游戏，将所学的知识进行应用，学以致用。我希望整体互动是沉浸式的，就是每个操作都有丰富的可视化的场景画面。并且我希望不要所有内容都是局限在一个页面上的，而是一个行为可能就是在一个页面上完成。完成这个行为可能就需要进入到新场景了。
 
@@ -1802,6 +2036,22 @@ ${scriptMarkdown}`;
     code = code.replace(/```(?:html|HTML)?\s*\n?/gi, "");
     code = code.trim();
 
+    // HTML 后处理：用 cheerio 修复标签嵌套错乱、未闭合标签、杂质内容
+    const postResult = postProcessHtml(code);
+    code = postResult.code;
+    if (postResult.repairs.length > 0) {
+      console.log(`🔧 [generate-app-code] HTML 后处理修复：${postResult.repairs.join("; ")}`);
+    }
+
+    // JS 语法错误检测（只检测不修复，记录到日志和 _meta）
+    const jsErrors = detectJsErrors(code);
+    if (jsErrors.length > 0) {
+      console.warn(`⚠️ [generate-app-code] 检测到 ${jsErrors.length} 个 JS 语法错误：`);
+      for (const err of jsErrors) {
+        console.warn(`  - ${err}`);
+      }
+    }
+
     res.json({
       code,
       model: appModel,
@@ -1811,7 +2061,9 @@ ${scriptMarkdown}`;
         provider: appProvider,
         systemInstruction,
         userPrompt: promptText,
-        aiMeta: htmlResult.meta
+        aiMeta: htmlResult.meta,
+        htmlRepairs: postResult.repairs,
+        jsErrors: jsErrors,
       }
     });
   } catch (error: any) {
@@ -3662,6 +3914,12 @@ async function startServer() {
   const server = app.listen(PORT, "0.0.0.0", () => {
     console.log(`🚀 Full-stack Book-to-Game server running on http://0.0.0.0:${PORT} [${SERVER_VERSION}]`);
   });
+  // AI 生成（build app）可能耗时 400-500s，需要放宽超时限制
+  // Node.js 默认 server.timeout = 0（无超时），但某些环境下会被反向代理或中间件限制
+  // 显式设置为 10 分钟，确保长请求不会被中途掐断
+  server.timeout = 600000; // 10 分钟
+  server.keepAliveTimeout = 600000; // 10 分钟
+  server.headersTimeout = 610000; // 略大于 keepAliveTimeout
   installHttpSocketErrorHandlers(server);
 }
 

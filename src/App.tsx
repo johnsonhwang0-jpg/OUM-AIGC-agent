@@ -2546,6 +2546,9 @@ ${script.conclusion}
         if (resultData.artifactName) setCodexArtifactName(resultData.artifactName);
       } else {
         // ── API 同步模式（原逻辑） ──
+        // AI 生成可能耗时 400-500s，加 10 分钟超时保护，避免请求挂起
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 600000);
         const response = await fetch('/api/generate-app-code', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -2558,8 +2561,10 @@ ${script.conclusion}
             model: buildModelConfig.model,
             systemPrompt: appSavedSystemPrompt,
             userPromptTemplate: appSavedUserPromptTemplate
-          })
+          }),
+          signal: controller.signal
         });
+        clearTimeout(timeoutId);
         const rawText = await response.text();
         if (!response.ok) {
           setAppApiDebugInfo(prev => ({

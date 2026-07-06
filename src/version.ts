@@ -12,7 +12,7 @@
 // 由 vite.config.ts 的 define 注入；tsc --noEmit 时声明可见
 declare const __BUILD_TIME__: string | undefined;
 
-export const APP_VERSION = "1.3.14";
+export const APP_VERSION = "1.3.15";
 // 构建时自动注入；兜底用于非 Vite 环境（如纯 tsc）
 export const VERSION_UPDATED_AT =
   typeof __BUILD_TIME__ !== "undefined"
@@ -46,6 +46,20 @@ export interface VersionEntry {
  * 版本历史（最新在前）
  */
 export const VERSION_HISTORY: VersionEntry[] = [
+  {
+    version: "1.3.15",
+    updatedAt: "",
+    gitCommit: "",
+    note: "",
+    changes: [
+      "Build App 代码质量工程防御：新增 postProcessHtml（cheerio 解析修复标签嵌套错乱、未闭合标签、杂质内容）和 detectJsErrors（acorn 检测 <script> 块 JS 语法错误），在 generate-app-code 端点返回前调用，修复结果透传到 _meta.htmlRepairs / _meta.jsErrors。",
+      "工程链路超时加固：后端 server.timeout / keepAliveTimeout 显式设为 600000ms（10 分钟），headersTimeout 设为 610000ms，避免 400-500s 的 AI 生成请求被默认 120s 超时掐断；前端 fetch 加 AbortController 10 分钟超时保护。",
+      "Build App System Prompt 加固：代码默认 systemPrompt 新增 6 条输出约束（纯 HTML 无 markdown、DOMContentLoaded 包裹、try-catch 隔离、元素存在性检查、id 绑定事件、标签严格闭合且最后字符为 </html>）。",
+      "提示词编辑体验优化：AIManagement 编辑弹窗和 ApiDebugDrawer 的系统指令/用户指令均支持「展开编辑」全屏 overlay；修复用户指令滚动条不同步问题（高亮层 onScroll 同步 scrollTop）；变量按钮改为光标位置插入。",
+      "新增 prompt_0706.md：整理系统使用中的全部 prompt（代码默认 + DB active + 全局生成上下文），按 smart-split / script-gen / app-code / codex-build 分组，含变量映射、优先级逻辑、已知问题。",
+      "合并 tangyin_dev 分支（v1.3.14 Codex 集成 + 运行时稳定性增强），零冲突自动合并。",
+    ],
+  },
   {
     version: "1.3.14",
     updatedAt: "2026-07-06 12:00:25 +0800",
