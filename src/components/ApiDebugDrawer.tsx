@@ -1,11 +1,11 @@
 import React, { useState, useEffect, useRef } from "react";
-import { X, Settings, Info, RefreshCw, CheckCircle2, XCircle, Edit3, Save, Bot, Copy, ChevronDown, Play, History } from "lucide-react";
+import { X, Settings, Info, RefreshCw, CheckCircle2, XCircle, Edit3, Save, Bot, Copy, ChevronDown, Play, History, Maximize2 } from "lucide-react";
 import { useLanguage } from "../i18n/LanguageContext";
 import { ModelSelectorInline, type ModelSelection } from "./ModelSelector";
 import { resolveDisplayedPrompt } from "../utils/debugPrompt";
 import { buildGenerationContextBlock, type OutputLanguage } from "../../generation-context";
 import { getProvider } from "../providers";
-import { getAvailableVars, renderPromptWithVars } from "./AIManagement";
+import { getAvailableVars, renderPromptWithVars, ExpandedPromptEditor } from "./AIManagement";
 
 /** AI 调用元信息：来自后端 _meta.aiMeta，用于 STATUS 区详细展示 */
 export interface AiMetaInfo {
@@ -88,6 +88,39 @@ const ApiDebugDrawer: React.FC<ApiDebugDrawerProps> = ({
   // calling 状态前端计时器（每秒刷新已等待时长）
   const [callingElapsed, setCallingElapsed] = useState(0);
   const callingStartRef = useRef<number | null>(null);
+  const [expandedField, setExpandedField] = useState<"system" | "user" | null>(null);
+  const userPromptTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const userPromptHighlightRef = useRef<HTMLDivElement>(null);
+
+  // 同步内联用户指令 textarea 滚动到高亮层
+  const syncInlineScroll = () => {
+    if (userPromptTextareaRef.current && userPromptHighlightRef.current) {
+      userPromptHighlightRef.current.scrollTop = userPromptTextareaRef.current.scrollTop;
+      userPromptHighlightRef.current.scrollLeft = userPromptTextareaRef.current.scrollLeft;
+    }
+  };
+
+  // 内联变量插入到光标位置
+  const insertVariableAtCursor = (variable: string) => {
+    const ta = userPromptTextareaRef.current;
+    if (!ta) { setEditUserPrompt(prev => (prev || "") + variable); return; }
+    const start = ta.selectionStart;
+    const end = ta.selectionEnd;
+    const current = editUserPrompt || "";
+    const newText = current.slice(0, start) + variable + current.slice(end);
+    setEditUserPrompt(newText);
+    requestAnimationFrame(() => {
+      ta.focus();
+      ta.setSelectionRange(start + variable.length, start + variable.length);
+    });
+  };
+
+  // 抽屉标题色映射（用于展开编辑器 header 标签）
+  const drawerLabelColor = iconColor === "text-cyan-400"
+    ? { bg: "from-cyan-500/20", text: "text-cyan-400" }
+    : iconColor === "text-emerald-400"
+    ? { bg: "from-emerald-500/20", text: "text-emerald-400" }
+    : { bg: "from-purple-500/20", text: "text-purple-400" };
 
   // Load saved prompt from DB when drawer opens
   useEffect(() => {
@@ -542,11 +575,24 @@ const ApiDebugDrawer: React.FC<ApiDebugDrawerProps> = ({
 
               {/* System Prompt */}
               <div className="space-y-1.5">
-                <label className="text-[9px] font-bold text-slate-600 uppercase tracking-wider">
-                  {hasActualPrompt
-                    ? (language === "en" ? "System Prompt · Last Call" : "System Prompt · 上次调用")
-                    : (language === "en" ? "System Prompt" : "System Prompt")}
-                </label>
+                <div className="flex items-center justify-between">
+                  <label className="text-[9px] font-bold text-slate-600 uppercase tracking-wider">
+                    {hasActualPrompt
+                      ? (language === "en" ? "System Prompt · Last Call" : "System Prompt · 上次调用")
+                      : (language === "en" ? "System Prompt" : "System Prompt")}
+                  </label>
+                  {editing && (
+                    <button
+                      type="button"
+                      onClick={() => setExpandedField("system")}
+                      className="flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded bg-white/5 border border-white/10 text-slate-400 hover:bg-white/10 hover:text-white transition cursor-pointer"
+                      title={language === "en" ? "Expand editor" : "展开编辑"}
+                    >
+                      <Maximize2 className="w-2.5 h-2.5" />
+                      {language === "en" ? "Expand" : "展开"}
+                    </button>
+                  )}
+                </div>
                 {editing ? (
                   <textarea
                     value={editSystemPrompt}
@@ -563,26 +609,41 @@ const ApiDebugDrawer: React.FC<ApiDebugDrawerProps> = ({
 
               {/* User Prompt */}
               <div className="space-y-1.5">
-                <label className="text-[9px] font-bold text-slate-600 uppercase tracking-wider">
-                  {hasActualPrompt
-                    ? (language === "en" ? "User Prompt · Last Call" : "User Prompt · 上次调用")
-                    : (language === "en" ? "User Prompt" : "User Prompt")}
-                </label>
+                <div className="flex items-center justify-between">
+                  <label className="text-[9px] font-bold text-slate-600 uppercase tracking-wider">
+                    {hasActualPrompt
+                      ? (language === "en" ? "User Prompt · Last Call" : "User Prompt · 上次调用")
+                      : (language === "en" ? "User Prompt" : "User Prompt")}
+                  </label>
+                  {editing && (
+                    <button
+                      type="button"
+                      onClick={() => setExpandedField("user")}
+                      className="flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded bg-white/5 border border-white/10 text-slate-400 hover:bg-white/10 hover:text-white transition cursor-pointer"
+                      title={language === "en" ? "Expand editor" : "展开编辑"}
+                    >
+                      <Maximize2 className="w-2.5 h-2.5" />
+                      {language === "en" ? "Expand" : "展开"}
+                    </button>
+                  )}
+                </div>
                 {editing ? (
                   <>
-                    {/* 双层叠加：透明 textarea + 高亮渲染层 */}
-                    <div className="relative rounded-lg border border-white/10 overflow-hidden">
+                    {/* 双层叠加：透明 textarea + 高亮渲染层（onScroll 同步高亮层） */}
+                    <div className="relative rounded-lg border border-white/10 overflow-hidden h-40">
                       <div
-                        className="absolute inset-0 px-3 py-2 text-[11px] font-mono leading-relaxed whitespace-pre-wrap break-words pointer-events-none"
+                        ref={userPromptHighlightRef}
+                        className="absolute inset-0 px-3 py-2 text-[11px] font-mono leading-relaxed whitespace-pre-wrap break-words pointer-events-none overflow-hidden"
                         aria-hidden="true"
                       >
                         {renderPromptWithVars(editUserPrompt || "")}
                       </div>
                       <textarea
+                        ref={userPromptTextareaRef}
                         value={editUserPrompt}
                         onChange={e => setEditUserPrompt(e.target.value)}
-                        rows={8}
-                        className="relative w-full px-3 py-2 text-[11px] font-mono leading-relaxed whitespace-pre-wrap break-words bg-white/5 focus:outline-none focus:border-purple-500/50 resize-y caret-white"
+                        onScroll={syncInlineScroll}
+                        className="relative w-full h-full px-3 py-2 text-[11px] font-mono leading-relaxed whitespace-pre-wrap break-words bg-white/5 focus:outline-none focus:border-purple-500/50 resize-none caret-white"
                         style={{ color: "transparent", WebkitTextFillColor: "transparent" }}
                         placeholder={language === "en" ? "User prompt template, use {{variable}} to insert variables..." : "用户指令模板，使用 {{variable}} 插入变量..."}
                         spellCheck={false}
@@ -593,7 +654,7 @@ const ApiDebugDrawer: React.FC<ApiDebugDrawerProps> = ({
                       {getAvailableVars(language).map(v => (
                         <button
                           key={v.var}
-                          onClick={() => setEditUserPrompt(prev => (prev || "") + v.var)}
+                          onClick={() => insertVariableAtCursor(v.var)}
                           className="text-[10px] px-2 py-1 rounded bg-white/5 border border-white/10 text-slate-400 hover:bg-white/10 hover:text-white transition cursor-pointer"
                           title={v.desc}
                         >
@@ -718,6 +779,21 @@ const ApiDebugDrawer: React.FC<ApiDebugDrawerProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Expanded Prompt Editor Overlay - 全屏编辑长 prompt */}
+      <ExpandedPromptEditor
+        open={!!expandedField}
+        onClose={() => setExpandedField(null)}
+        title={expandedField === "system"
+          ? (language === "en" ? "System Prompt - Expanded" : "系统指令 - 展开编辑")
+          : (language === "en" ? "User Prompt Template - Expanded" : "用户指令模板 - 展开编辑")}
+        value={expandedField === "system" ? editSystemPrompt : editUserPrompt}
+        onChange={(v) => expandedField === "system" ? setEditSystemPrompt(v) : setEditUserPrompt(v)}
+        language={language}
+        showVars={expandedField === "user"}
+        entryLabel={{ icon: "🤖", name: title }}
+        labelColor={drawerLabelColor}
+      />
     </>
   );
 };

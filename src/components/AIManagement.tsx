@@ -1,5 +1,5 @@
-import { useState, useEffect } from "react";
-import { ArrowLeft, Plus, Trash2, X, Copy, Cpu, Edit3, Check, Languages, Users, Save, ChevronDown } from "lucide-react";
+import { useState, useEffect, useRef } from "react";
+import { ArrowLeft, Plus, Trash2, X, Copy, Cpu, Edit3, Check, Languages, Users, Save, ChevronDown, Maximize2, Minimize2 } from "lucide-react";
 import { useLanguage } from "../i18n/LanguageContext";
 import { PROVIDERS } from "../providers";
 import { bootstrapModelSelections, loadStoredSelection, ModelSelectorInline, type ModelSelection } from "./ModelSelector";
@@ -463,6 +463,9 @@ export function PromptTab({ language }: { language: "zh" | "en" }) {
   const [settingsSaving, setSettingsSaving] = useState(false);
   const [settingsSaved, setSettingsSaved] = useState(false);
   const [generationSettingsExpanded, setGenerationSettingsExpanded] = useState(false);
+  const [expandedField, setExpandedField] = useState<"system" | "user" | null>(null);
+  const userPromptTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const userPromptHighlightRef = useRef<HTMLDivElement>(null);
 
   const currentEntry = AI_ENTRIES.find(e => e.key === selectedEntry)!;
   const currentGroup = MAIN_GROUPS.find(g => g.entries.includes(selectedEntry))!;
@@ -679,7 +682,27 @@ export function PromptTab({ language }: { language: "zh" | "en" }) {
   const insertVariable = (variable: string) => {
     if (!editingPrompt) return;
     const current = editingPrompt.userPromptTemplate || "";
-    setEditingPrompt({ ...editingPrompt, userPromptTemplate: current + variable });
+    const ta = userPromptTextareaRef.current;
+    if (ta) {
+      const start = ta.selectionStart;
+      const end = ta.selectionEnd;
+      const newText = current.slice(0, start) + variable + current.slice(end);
+      setEditingPrompt({ ...editingPrompt, userPromptTemplate: newText });
+      requestAnimationFrame(() => {
+        ta.focus();
+        ta.setSelectionRange(start + variable.length, start + variable.length);
+      });
+    } else {
+      setEditingPrompt({ ...editingPrompt, userPromptTemplate: current + variable });
+    }
+  };
+
+  // 同步内联 textarea 滚动到高亮层，修复双层结构下"滚动看不到更多内容"的问题
+  const syncInlineScroll = () => {
+    if (userPromptTextareaRef.current && userPromptHighlightRef.current) {
+      userPromptHighlightRef.current.scrollTop = userPromptTextareaRef.current.scrollTop;
+      userPromptHighlightRef.current.scrollLeft = userPromptTextareaRef.current.scrollLeft;
+    }
   };
 
   const c = colorMap[currentEntry.color];
@@ -999,9 +1022,20 @@ export function PromptTab({ language }: { language: "zh" | "en" }) {
 
               {/* System Prompt */}
               <div>
-                <label className="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-1.5">
-                  {t("系统指令", "System Prompt")}
-                </label>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="block text-xs font-semibold text-slate-400 uppercase tracking-wider">
+                    {t("系统指令", "System Prompt")}
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setExpandedField("system")}
+                    className="flex items-center gap-1 text-[11px] px-2 py-1 rounded bg-white/5 border border-white/10 text-slate-400 hover:bg-white/10 hover:text-white transition cursor-pointer"
+                    title={t("展开编辑", "Expand editor")}
+                  >
+                    <Maximize2 className="w-3 h-3" />
+                    {t("展开", "Expand")}
+                  </button>
+                </div>
                 <textarea
                   value={editingPrompt.systemPrompt || ""}
                   onChange={e => setEditingPrompt({ ...editingPrompt, systemPrompt: e.target.value })}
@@ -1013,23 +1047,36 @@ export function PromptTab({ language }: { language: "zh" | "en" }) {
 
               {/* User Prompt Template */}
               <div>
-                <label className="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-1.5">
-                  {t("用户指令模板", "User Prompt Template")}
-                </label>
-                <div className="relative rounded-lg border border-white/10 overflow-hidden">
-                  {/* Highlighted background layer */}
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="block text-xs font-semibold text-slate-400 uppercase tracking-wider">
+                    {t("用户指令模板", "User Prompt Template")}
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setExpandedField("user")}
+                    className="flex items-center gap-1 text-[11px] px-2 py-1 rounded bg-white/5 border border-white/10 text-slate-400 hover:bg-white/10 hover:text-white transition cursor-pointer"
+                    title={t("展开编辑", "Expand editor")}
+                  >
+                    <Maximize2 className="w-3 h-3" />
+                    {t("展开", "Expand")}
+                  </button>
+                </div>
+                <div className="relative rounded-lg border border-white/10 overflow-hidden h-48">
+                  {/* Highlighted background layer - 跟随 textarea 滚动 */}
                   <div
-                    className="absolute inset-0 px-3 py-2 text-sm font-mono leading-relaxed whitespace-pre-wrap break-words pointer-events-none"
+                    ref={userPromptHighlightRef}
+                    className="absolute inset-0 px-3 py-2 text-sm font-mono leading-relaxed whitespace-pre-wrap break-words pointer-events-none overflow-hidden"
                     aria-hidden="true"
                   >
                     {renderPromptWithVars(editingPrompt.userPromptTemplate || "")}
                   </div>
                   {/* Editable textarea on top - text transparent, caret visible */}
                   <textarea
+                    ref={userPromptTextareaRef}
                     value={editingPrompt.userPromptTemplate || ""}
                     onChange={e => setEditingPrompt({ ...editingPrompt, userPromptTemplate: e.target.value })}
-                    rows={6}
-                    className="relative w-full px-3 py-2 text-sm font-mono leading-relaxed whitespace-pre-wrap break-words bg-white/5 focus:outline-none focus:border-purple-500/50 resize-y caret-white"
+                    onScroll={syncInlineScroll}
+                    className="relative w-full h-full px-3 py-2 text-sm font-mono leading-relaxed whitespace-pre-wrap break-words bg-white/5 focus:outline-none focus:border-purple-500/50 resize-none caret-white"
                     style={{ color: "transparent", WebkitTextFillColor: "transparent" }}
                     placeholder={t("用户指令模板内容，使用 {{variable}} 插入变量...", "User prompt template, use {{variable}} to insert variables...")}
                     spellCheck={false}
@@ -1087,6 +1134,166 @@ export function PromptTab({ language }: { language: "zh" | "en" }) {
           </div>
         </div>
       )}
+
+      {/* Expanded Prompt Editor Overlay - 全屏编辑长 prompt（系统指令 / 用户指令通用） */}
+      {expandedField && editingPrompt && (
+        <ExpandedPromptEditor
+          open={!!expandedField}
+          onClose={() => setExpandedField(null)}
+          title={expandedField === "system"
+            ? t("系统指令 - 展开编辑", "System Prompt - Expanded")
+            : t("用户指令模板 - 展开编辑", "User Prompt Template - Expanded")}
+          value={expandedField === "system"
+            ? (editingPrompt.systemPrompt || "")
+            : (editingPrompt.userPromptTemplate || "")}
+          onChange={(v) => setEditingPrompt(
+            expandedField === "system"
+              ? { ...editingPrompt, systemPrompt: v }
+              : { ...editingPrompt, userPromptTemplate: v }
+          )}
+          language={language}
+          showVars={expandedField === "user"}
+          entryLabel={{ icon: currentEntry.icon, name: language === "en" ? currentEntry.nameEn : currentEntry.name }}
+          labelColor={{ bg: c.bg, text: c.text }}
+        />
+      )}
+    </div>
+  );
+}
+
+// ==================== Expanded Prompt Editor (shared) ====================
+/** 全屏展开的 prompt 编辑器，系统指令/用户指令通用；用户指令支持变量高亮与变量插入 */
+export function ExpandedPromptEditor({
+  open,
+  onClose,
+  title,
+  value,
+  onChange,
+  language,
+  showVars = false,
+  entryLabel,
+  labelColor,
+}: {
+  open: boolean;
+  onClose: () => void;
+  title: string;
+  value: string;
+  onChange: (v: string) => void;
+  language: "zh" | "en";
+  showVars?: boolean;
+  entryLabel?: { icon: string; name: string };
+  labelColor?: { bg: string; text: string };
+}) {
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const highlightRef = useRef<HTMLDivElement>(null);
+  const t = (zh: string, en: string) => language === "en" ? en : zh;
+
+  const syncScroll = () => {
+    if (textareaRef.current && highlightRef.current) {
+      highlightRef.current.scrollTop = textareaRef.current.scrollTop;
+      highlightRef.current.scrollLeft = textareaRef.current.scrollLeft;
+    }
+  };
+
+  const insertVar = (variable: string) => {
+    const ta = textareaRef.current;
+    if (!ta) { onChange(value + variable); return; }
+    const start = ta.selectionStart;
+    const end = ta.selectionEnd;
+    const newText = value.slice(0, start) + variable + value.slice(end);
+    onChange(newText);
+    requestAnimationFrame(() => {
+      ta.focus();
+      ta.setSelectionRange(start + variable.length, start + variable.length);
+    });
+  };
+
+  if (!open) return null;
+
+  return (
+    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/80 backdrop-blur-sm">
+      <div className="bg-[#0a0a0f] border border-white/10 rounded-2xl w-full max-w-5xl h-[85vh] flex flex-col shadow-2xl">
+        {/* Header */}
+        <div className="flex items-center justify-between px-6 py-4 border-b border-white/10">
+          <h2 className="text-lg font-bold flex items-center gap-2">
+            {entryLabel && labelColor && (
+              <span className={`text-xs px-2 py-0.5 rounded ${labelColor.bg} ${labelColor.text}`}>
+                {entryLabel.icon} {entryLabel.name}
+              </span>
+            )}
+            {title}
+          </h2>
+          <button
+            onClick={onClose}
+            className="p-2 rounded-lg hover:bg-white/10 transition cursor-pointer"
+            title={t("收起", "Collapse")}
+          >
+            <Minimize2 className="w-5 h-5 text-slate-400" />
+          </button>
+        </div>
+        {/* Body */}
+        <div className="flex-1 flex flex-col p-6 min-h-0">
+          <div className="flex-1 relative rounded-lg border border-white/10 overflow-hidden min-h-0">
+            {showVars ? (
+              <>
+                {/* 高亮层 - 跟随 textarea 滚动 */}
+                <div
+                  ref={highlightRef}
+                  className="absolute inset-0 px-3 py-2 text-sm font-mono leading-relaxed whitespace-pre-wrap break-words pointer-events-none overflow-hidden"
+                  aria-hidden="true"
+                >
+                  {renderPromptWithVars(value)}
+                </div>
+                {/* 透明 textarea */}
+                <textarea
+                  ref={textareaRef}
+                  value={value}
+                  onChange={e => onChange(e.target.value)}
+                  onScroll={syncScroll}
+                  className="relative w-full h-full px-3 py-2 text-sm font-mono leading-relaxed whitespace-pre-wrap break-words bg-white/5 focus:outline-none focus:border-purple-500/50 resize-none caret-white"
+                  style={{ color: "transparent", WebkitTextFillColor: "transparent" }}
+                  placeholder={t("用户指令模板内容，使用 {{variable}} 插入变量...", "User prompt template, use {{variable}} to insert variables...")}
+                  spellCheck={false}
+                />
+              </>
+            ) : (
+              /* 系统指令：普通可见 textarea */
+              <textarea
+                ref={textareaRef}
+                value={value}
+                onChange={e => onChange(e.target.value)}
+                className="w-full h-full px-3 py-2 text-sm font-mono leading-relaxed whitespace-pre-wrap break-words bg-white/5 focus:outline-none focus:border-purple-500/50 resize-none text-white"
+                placeholder={t("系统指令内容...", "System prompt content...")}
+                spellCheck={false}
+              />
+            )}
+          </div>
+          {/* 变量按钮（仅用户指令） */}
+          {showVars && (
+            <div className="flex flex-wrap gap-1.5 mt-3">
+              {getAvailableVars(language).map(v => (
+                <button
+                  key={v.var}
+                  onClick={() => insertVar(v.var)}
+                  className="text-[10px] px-2 py-1 rounded bg-white/5 border border-white/10 text-slate-400 hover:bg-white/10 hover:text-white transition cursor-pointer"
+                  title={v.desc}
+                >
+                  {v.var}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+        {/* Footer */}
+        <div className="flex items-center justify-end gap-3 px-6 py-4 border-t border-white/10">
+          <button
+            onClick={onClose}
+            className="px-5 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-600 text-white text-sm font-semibold border border-cyan-400/25 shadow-[0_0_15px_rgba(6,182,212,0.3)] transition cursor-pointer"
+          >
+            {t("完成", "Done")}
+          </button>
+        </div>
+      </div>
     </div>
   );
 }

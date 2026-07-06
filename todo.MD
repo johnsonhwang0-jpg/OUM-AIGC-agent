@@ -11,6 +11,7 @@
 | 7 | [项目级风格一致性](#7-项目级风格一致性) | 🟡 中 | 未决策 | 小改动 | 零成本消除切片间风格割裂 |
 | 8 | [单章节输入 UX 优化](#8-单章节输入-ux-优化) | 🟡 中 | 未决策 | 中改动 | 单章节路径从临时支持升级为一等公民 |
 | 9 | [Prompt 模块化抽取](#9-prompt-模块化抽取) | 🟡 中 | 未决策 | 中改动 | 固定约束复用，提升生成一致性与可维护性 |
+| 10 | [AI 调用量与成本统计](#10-ai-调用量与成本统计) | 🟡 中 | 未决策 | 中改动 | 量化 AI 消耗，支撑成本优化决策 |
 
 ## 实施建议顺序
 
@@ -20,6 +21,7 @@
 4. **#5 和 #3** 按需求紧迫度排，#4 视调试需求决定
 5. **#8** 作为产品体验优化，独立排期
 6. **#9** 与 #1 协同（#1 的 prompt 加固可直接做成模块化片段）
+7. **#10** 可在 STATUS 增强后顺势做（aiMeta 已含 token 数，只需落库 + 统计面板）
 
 ---
 
@@ -380,6 +382,88 @@ const cleanHtml = $.html();
 - **#5**：小样生成 prompt 复用 `output-format` / `ui-constraint` 模块
 - **#6**：局部修改 prompt 复用 `code-quality` / `interaction-constraint` 模块
 - **#7**：项目基调注入通过 `style-reference` 模块实现
+
+### 状态
+
+未决策，待 Johnson 考虑。
+
+---
+
+## 10. AI 调用量与成本统计
+
+**优先级**：🟡 中 | **状态**：未决策 | **改动量**：中改动
+
+### 背景
+
+当前 AI 调用消耗完全是黑箱：
+- 不知道一个项目从头到尾花了多少 tokens
+- 不知道哪个阶段（slice/script/build）是 token 大户
+- 不知道续写机制实际多吃了多少 tokens
+- 无法量化"maxTokens 调大后到底省了多少"
+- 无法估算单项目/单用户的 API 成本
+
+STATUS 增强后，`aiMeta` 已包含 `promptTokens` / `completionTokens` / `totalTokens` / `continuationRounds` / `elapsedMs` / `finishReason`，但这些数据只在 Debug Drawer 里临时展示，没有落库，调用完就丢了。
+
+### 核心思路
+
+每次 AI 调用完成后，把 `aiMeta` + 上下文信息（项目/切片/阶段/模型）落库，提供统计面板。
+
+**数据模型**（新增 `ai_call_logs` 表）：
+
+| 字段 | 说明 |
+|------|------|
+| id | 主键 |
+| projectId | 关联项目 |
+| moduleId | 关联切片（可空） |
+| stage | `slice` / `script` / `build` |
+| model | 模型名 |
+| provider | 供应商 |
+| promptTokens | 输入 token 数 |
+| completionTokens | 输出 token 数 |
+| totalTokens | 总 token 数 |
+| continuationRounds | 续写轮次 |
+| elapsedMs | 耗时（毫秒） |
+| finishReason | 结束原因（stop/length/interrupted） |
+| createdAt | 调用时间 |
+
+**统计维度**：
+- 按项目：单项目总消耗、各阶段占比
+- 按阶段：slice/script/build 的平均 token/耗时
+- 按模型：不同模型的 token 效率对比
+- 按时间：日/周/月趋势
+- **成本估算**：基于模型定价表（prompt/completion 单价）计算金额
+
+### 统计面板设计
+
+**位置**：Setting 页新增"用量统计"tab，或独立成新页面
+
+**核心指标卡**：
+- 今日/本周/本月总 tokens
+- 今日/本周/本月总成本（估算）
+- 今日/本周/本月调用次数
+- 平均续写轮次
+
+**图表**：
+- 各阶段 token 占比（饼图）
+- 每日 token 消耗趋势（折线图）
+- 各模型消耗对比（柱状图）
+- 续写轮次分布（直方图）
+
+**明细表**：可筛选项目/阶段/时间范围，导出 CSV
+
+### 待决策点
+
+- **定价表维护**：硬编码在代码里 vs 存 DB 可编辑 vs 从 API 实时查（各供应商是否有 pricing API）
+- **统计范围**：只统计本项目本地数据 vs 支持多项目汇总（如果未来要多用户）
+- **面板位置**：Setting 里一个 tab vs 独立路由 vs Dashboard 首页
+- **成本估算精度**：用各供应商官方定价 vs 用户自定义实际采购价
+- **是否统计 Codex 模式**：Codex 调用的 token 数需要从 events 里解析，格式和 API 模式不同
+
+### 与现有数据的协同
+
+- **aiMeta 已就绪**：`callAIByProvider` 返回的 meta 字段直接落库即可，无需改 AI 调用逻辑
+- **与 #6 协同**：自然语言修改也是 AI 调用，同样落库统计，能对比"一次 build vs 多次局部修改"的成本差异
+- **与 maxTokens 优化协同**：能量化验证 maxTokens 调整对续写轮次和总 token 的影响
 
 ### 状态
 
