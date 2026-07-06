@@ -12,7 +12,7 @@
 // 由 vite.config.ts 的 define 注入；tsc --noEmit 时声明可见
 declare const __BUILD_TIME__: string | undefined;
 
-export const APP_VERSION = "1.3.13";
+export const APP_VERSION = "1.3.14";
 // 构建时自动注入；兜底用于非 Vite 环境（如纯 tsc）
 export const VERSION_UPDATED_AT =
   typeof __BUILD_TIME__ !== "undefined"
@@ -46,6 +46,18 @@ export interface VersionEntry {
  * 版本历史（最新在前）
  */
 export const VERSION_HISTORY: VersionEntry[] = [
+  {
+    version: "1.3.14",
+    updatedAt: "",
+    gitCommit: "",
+    changes: [
+      "Codex server 全量接入：支持 model、reasoning_effort、fast_mode 参数持久化与运行时透传，前端配置页和 Debug Drawer 显示本次 Codex run 参数。",
+      "增强本地运行稳定性：新增 stdio、HTTP socket 与进程级 EPIPE/ECONNRESET 防护，并将项目详情日志改为摘要化、单行化，避免大响应或断连导致 Node 进程退出。",
+      "补齐 PDF 提取运行依赖：新增 Python requirements，锁定 PyMuPDF 与 pdf-oxide，降低 Step 3 本地提取因缺少 fitz/pdf_oxide 模块失败的概率。",
+      "合并 main 后整理数据库迁移兼容：schema 统一到 v9，补齐 Paste Text、全局生成要求、AI 入口模型设置与 Codex 配置字段迁移。",
+      "PR 前清理工程产物边界：更新 .gitignore，覆盖构建产物、环境变量、本地数据库、Agent 配置、上传/演示素材、Python/Node 缓存、日志和 IDE 文件。",
+    ],
+  },
   {
     version: "1.3.13",
     updatedAt: "2026-07-03 22:32:27",
