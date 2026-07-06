@@ -48,9 +48,9 @@ export interface VersionEntry {
 export const VERSION_HISTORY: VersionEntry[] = [
   {
     version: "1.4.0",
-    updatedAt: "",
-    gitCommit: "",
-    note: "",
+    updatedAt: "2026-07-06 23:36:43 +0800",
+    gitCommit: "5a1d968",
+    note: "feat: immersive build progress UX with 3D code cube and code rain",
     changes: [
       "Build App 生成等待期 UX 升级：新增 BuildProgressStepper 组件，把原单一 spinner 升级为「2 节点 Stepper + 3D 代码立方体 + 背景代码流 + 时间显示 + 心跳文案」的沉浸式 loading，zh/en 双语适配，替代 7-8 分钟盯着 spinner 的干瘪体验。",
       "新增 CodeCube3D 组件：纯 CSS 3D 实现（perspective + transform-style: preserve-3d），中心 80px 立方体 6 面显示代码符号（</> {} () [] // ==）同时 rotateX+rotateY 8s 一周，内圈 3 个 cyan 粒子 4s、外圈 5 个紫色粒子 6s 反向轨道，地面椭圆阴影 2s 脉动，零新依赖。",
