@@ -12,7 +12,7 @@
 // 由 vite.config.ts 的 define 注入；tsc --noEmit 时声明可见
 declare const __BUILD_TIME__: string | undefined;
 
-export const APP_VERSION = "1.3.15";
+export const APP_VERSION = "1.4.0";
 // 构建时自动注入；兜底用于非 Vite 环境（如纯 tsc）
 export const VERSION_UPDATED_AT =
   typeof __BUILD_TIME__ !== "undefined"
@@ -46,6 +46,21 @@ export interface VersionEntry {
  * 版本历史（最新在前）
  */
 export const VERSION_HISTORY: VersionEntry[] = [
+  {
+    version: "1.4.0",
+    updatedAt: "",
+    gitCommit: "",
+    note: "",
+    changes: [
+      "Build App 生成等待期 UX 升级：新增 BuildProgressStepper 组件，把原单一 spinner 升级为「2 节点 Stepper + 3D 代码立方体 + 背景代码流 + 时间显示 + 心跳文案」的沉浸式 loading，zh/en 双语适配，替代 7-8 分钟盯着 spinner 的干瘪体验。",
+      "新增 CodeCube3D 组件：纯 CSS 3D 实现（perspective + transform-style: preserve-3d），中心 80px 立方体 6 面显示代码符号（</> {} () [] // ==）同时 rotateX+rotateY 8s 一周，内圈 3 个 cyan 粒子 4s、外圈 5 个紫色粒子 6s 反向轨道，地面椭圆阴影 2s 脉动，零新依赖。",
+      "新增 CodeRainBackground 组件：50 行真实代码片段（function/const/DOM 操作/CSS）垂直向上 50s 无缝循环滚动，行末光标 1s 闪烁，透明度 0.10-0.15 不抢主视觉，顶/底渐变遮罩淡入淡出，营造 coding 中的氛围感。",
+      "index.css 新增 7 个 keyframes：cubeRotate3D / orbitY4 / orbitY6Reverse / shadowPulse3D / faceGlow3D / codeScrollUp / caretBlink。",
+      "Build App 编辑保存改为同版本更新（v1.3.15 遗留）：新增 updateAppCodeVersionCode DB 函数 + PUT /api/projects/:id/app-code-version/:versionId 端点，编辑后不创建 manual-edit 新版本，而是更新原版本 code 并在 versionName 末尾追加 (edited) 标记。",
+      "todo.md 追加 #11-#15：Build App 自检自修复能力建设（Stepper / acorn 规则化修复 / iframe 检测 / B model 修复端点 / 后台非阻塞流程 UI），原 #2 自我修复机制拆分细化，#1 标记为已实施（v1.3.15）。",
+      "版本号进入 1.4.x：1.3.x 完成 AI 配置与应用能力建设，1.4.x 进入 AI 自检自修复能力阶段。",
+    ],
+  },
   {
     version: "1.3.15",
     updatedAt: "2026-07-06 17:24:03 +0800",

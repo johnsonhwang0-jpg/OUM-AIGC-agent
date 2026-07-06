@@ -29,6 +29,7 @@ import {
   getAppCodeVersion,
   deleteAppCodeVersion,
   setActiveAppCodeVersion,
+  updateAppCodeVersionCode,
   getGeneratedAppCode,
   Project,
   PromptTemplate,
@@ -1231,6 +1232,21 @@ app.put("/api/projects/:id/app-code-version/:versionId/activate", projectWriteLo
   } catch (error) {
     console.error("Failed to activate app code version:", error);
     res.status(500).json({ error: "Failed to activate version" });
+  }
+});
+
+// 更新指定版本的 code（用户手动编辑后保存，不创建新版本，原版本标记 (edited)）
+app.put("/api/projects/:id/app-code-version/:versionId", projectWriteLock, async (req, res) => {
+  try {
+    const { code } = req.body;
+    if (!code) {
+      return res.status(400).json({ error: "code is required" });
+    }
+    await updateAppCodeVersionCode(req.params.versionId, code);
+    res.json({ success: true });
+  } catch (error) {
+    console.error("Failed to update app code version:", error);
+    res.status(500).json({ error: "Failed to update version" });
   }
 });
 

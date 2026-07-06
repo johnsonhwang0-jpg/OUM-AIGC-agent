@@ -1054,6 +1054,31 @@ export async function getAppCodeVersion(versionId: string): Promise<AppCodeVersi
 }
 
 /**
+ * 更新指定版本的 code（用户手动编辑后保存），不创建新版本。
+ * 同时在 versionName 末尾追加 " (edited)" 标记（已含则不重复追加）。
+ */
+export async function updateAppCodeVersionCode(versionId: string, code: string): Promise<void> {
+  const database = await getDatabase();
+  // 先查当前 versionName，决定是否追加 (edited)
+  const result = database.exec(
+    `SELECT versionName FROM generated_app_code WHERE id = ?`,
+    [versionId],
+  );
+  if (result.length === 0 || result[0].values.length === 0) {
+    throw new Error("Version not found");
+  }
+  const currentName = result[0].values[0][0] as string;
+  const newName = currentName.includes("(edited)")
+    ? currentName
+    : `${currentName} (edited)`;
+  database.run(
+    `UPDATE generated_app_code SET code = ?, versionName = ? WHERE id = ?`,
+    [code, newName, versionId],
+  );
+  saveDatabase(database);
+}
+
+/**
  * 删除指定版本。若删除的是 active 版本，会把同 module 最新的一条设为 active。
  */
 export async function deleteAppCodeVersion(versionId: string): Promise<void> {

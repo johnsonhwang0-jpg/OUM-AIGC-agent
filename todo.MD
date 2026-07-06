@@ -2,8 +2,8 @@
 
 | # | 项目 | 优先级 | 状态 | 改动量 | 核心价值 |
 |---|------|--------|------|--------|----------|
-| 1 | [Build App 代码质量优化 - HTML 结构验证 + 健壮清洗](#1-build-app-代码质量优化---html-结构验证--健壮清洗) | 🔴 高 | 待实施 | 中等 | 直击续写拼接根因，比正则清洗可靠一个数量级 |
-| 2 | [Build App 代码质量优化 - 自我修复机制](#2-build-app-代码质量优化---自我修复机制) | 🟡 中 | 待决策 | 大改动 | AI 自检自修，终极质量保障 |
+| 1 | [Build App 代码质量优化 - HTML 结构验证 + 健壮清洗](#1-build-app-代码质量优化---html-结构验证--健壮清洗) | 🔴 高 | 已实施(v1.3.15) | 中等 | 直击续写拼接根因，比正则清洗可靠一个数量级 |
+| 2 | [Build App 代码质量优化 - 自我修复机制](#2-build-app-代码质量优化---自我修复机制) | 🟡 中 | 已细化为 #11-#15 | 大改动 | AI 自检自修，终极质量保障 |
 | 3 | [Debug Drawer 验证按钮](#3-debug-drawer-验证按钮) | 🟢 低 | 可选 | 小改动 | 辅助定位 HTML/JS 错误 |
 | 4 | [Build App 前置 UI 风格确认阶段](#4-build-app-前置-ui-风格确认阶段) | 🟡 中 | 未决策 | 中大改动 | 先看再选，避免盲生成试错 |
 | 5 | [通过自然语言对话修改已生成的 HTML](#5-通过自然语言对话修改已生成的-html) | 🟡 中 | 未决策 | 中大改动 | 局部手术式修改，修改行为=不满意标注 |
@@ -11,16 +11,27 @@
 | 7 | [单章节输入 UX 优化](#7-单章节输入-ux-优化) | 🟡 中 | 未决策 | 中改动 | 单章节路径从临时支持升级为一等公民 |
 | 8 | [Prompt 模块化抽取](#8-prompt-模块化抽取) | 🟡 中 | 未决策 | 中改动 | 固定约束复用，提升生成一致性与可维护性 |
 | 9 | [AI 调用量与成本统计](#9-ai-调用量与成本统计) | 🟡 中 | 未决策 | 中改动 | 量化 AI 消耗，支撑成本优化决策 |
+| 11 | [Build App 自检自修复 - Stepper 进度条 + 心跳文案](#11-build-app-自检自修复---stepper-进度条--心跳文案) | 🔴 高 | 进行中 | 中改动 | 生成等待期 UX，多语言适配 |
+| 12 | [Build App 自检自修复 - acorn 规则化修复增强](#12-build-app-自检自修复---acorn-规则化修复增强) | 🔴 高 | 待实施 | 小改动 | 即时后处理层，自动修复 JS 语法错误 |
+| 13 | [Build App 自检自修复 - iframe 检测能力](#13-build-app-自检自修复---iframe-检测能力) | 🔴 高 | 待实施 | 中改动 | 前端运行时错误检测，含交互验证 |
+| 14 | [Build App 自检自修复 - B model 修复端点](#14-build-app-自检自修复---b-model-修复端点) | 🔴 高 | 待实施 | 中改动 | 后端 AI 修复能力，生成修复版本 |
+| 15 | [Build App 自检自修复 - 后台非阻塞流程 UI + 锁定编辑](#15-build-app-自检自修复---后台非阻塞流程-ui--锁定编辑) | 🔴 高 | 待实施 | 中大改动 | 整合 #12-#14，串成完整自检自修复流程 |
+
+> **#11-#15 归属说明**：均为「Build App 代码自检自修复」能力建设，是旧 #2（自我修复机制）的拆分细化。
+> 依赖链：#11 独立（A model 生成阶段） / #12 #13 #14 可并行 / #15 等 #12-#14 就绪后做整合。
 
 ## 实施建议顺序
 
-1. **先做 #1**：质量地基，不做其他优化都白搭
-2. **再做 #6**：零成本，立刻见效
-3. **然后做 #5**：根本性降低试错成本，配合 #1 的 cheerio 解析精确定位
-4. **#4 和 #2** 按需求紧迫度排，#3 视调试需求决定
-5. **#7** 作为产品体验优化，独立排期
-6. **#8** 可与其他项协同（prompt 加固内容可直接做成模块化片段）
-7. **#9** 可在 STATUS 增强后顺势做（aiMeta 已含 token 数，只需落库 + 统计面板）
+1. **#1 已实施**（v1.3.15）：cheerio + acorn 后处理 + 超时加固已落地
+2. **#11 进行中**：Stepper 进度条 + 心跳文案（A model 生成 400s 等待期 UX）
+3. **#12 #13 #14 并行**：acorn 修复增强 / iframe 检测 / B model 端点（互不依赖）
+4. **#15 整合**：后台非阻塞流程 UI + 锁定编辑（依赖 #12-#14 就绪）
+5. **再做 #6**：零成本，立刻见效
+6. **然后做 #5**：根本性降低试错成本，配合 #1 的 cheerio 解析精确定位
+7. **#4 和 #3** 按需求紧迫度排
+8. **#7** 作为产品体验优化，独立排期
+9. **#8** 可与其他项协同（prompt 加固内容可直接做成模块化片段）
+10. **#9** 可在 STATUS 增强后顺势做（aiMeta 已含 token 数，只需落库 + 统计面板）
 
 ---
 
@@ -429,3 +440,420 @@ STATUS 增强后，`aiMeta` 已包含 `promptTokens` / `completionTokens` / `tot
 ### 状态
 
 未决策，待 Johnson 考虑。
+
+---
+
+## 11. Build App 自检自修复 - Stepper 进度条 + 心跳文案
+
+**优先级**：🔴 高 | **状态**：进行中 | **改动量**：中改动（新增组件 + 多语言文案）
+
+### 背景
+
+Build App 单次生成耗时 400-500s，当前 UI 只有一个 spinner + "生成中"文字，用户在 7-8 分钟等待中完全不知道进展到哪了、还要等多久，体验极差。
+
+### 目标
+
+在 Step 5 Build App 生成期间，把单一的 spinner 升级为分阶段 stepper + 心跳文案，让用户清楚知道：
+- 当前在哪个阶段（A model 生成中 / 收尾中）
+- 已用时间 + 预计还需
+- 后台正在做什么（拟人化文案，随时间切换）
+
+### 方案
+
+#### 11.1 Stepper 结构（2 节点）
+
+```
+[1. AI 构建中] ────── [2. 收尾]
+     ●                 ○
+   进行中
+```
+
+- 节点 1：AI 构建中（A model 生成，占 95% 时间，~400s）
+- 节点 2：收尾（cheerio+acorn 后处理 + 版本落库，~1-2s）
+
+> 故意只做 2 节点不做 4 节点：用户不需要知道 AI 内部在干嘛，只需要知道"还在生成 vs 快好了"。节点越多，节点间切换的误差越大（AI 生成时长方差大），反而让进度条不准。
+
+#### 11.2 心跳文案（随时间切换）
+
+每 15-30s 切换一条，循环播放，文案来自 `global_generation_settings.outputLanguage`：
+
+**zh（简体）**：
+```ts
+const HEARTBEATS_ZH = [
+  "正在阅读脚本内容，构思交互结构…",
+  "设计场景布局和视觉风格…",
+  "编写 DOM 结构和样式…",
+  "实现交互逻辑和状态管理…",
+  "渲染关键组件和动画效果…",
+  "校验代码完整性和标签闭合…",
+  "打磨细节，即将完成…",
+];
+```
+
+**zh-TW（繁体）**：
+```ts
+const HEARTBEATS_ZH_TW = [
+  "正在閱讀腳本內容，構思互動結構…",
+  "設計場景布局和視覺風格…",
+  "編寫 DOM 結構和樣式…",
+  "實現互動邏輯和狀態管理…",
+  "渲染關鍵元件和動畫效果…",
+  "校驗程式碼完整性和標籤閉合…",
+  "打磨細節，即將完成…",
+];
+```
+
+**en（英文）**：
+```ts
+const HEARTBEATS_EN = [
+  "Reading the script, designing interaction structure…",
+  "Crafting scene layout and visual style…",
+  "Writing DOM structure and CSS…",
+  "Implementing interaction logic and state…",
+  "Rendering key components and animations…",
+  "Verifying code integrity and tag closure…",
+  "Polishing details, almost done…",
+];
+```
+
+#### 11.3 时间显示
+
+- **已用时间**：从生成开始计时，`mm:ss` 格式，每秒刷新
+- **预计还需**：基于历史平均耗时（先硬编码 400s，后续 #9 落库后可用真实平均值）
+
+```
+已用 03:24 · 预计还需 01:16
+```
+
+#### 11.4 多语言适配
+
+- 文案来源：从 `global_generation_settings.outputLanguage` 读取（已有字段）
+- 支持 `zh-CN` / `zh-TW` / `en` 三种
+- 组件内部维护三套文案常量，按当前语言选择
+- 兜底：未匹配时 fallback 到 `zh-CN`
+
+### 改动范围
+
+- 新增组件 `BuildProgressStepper`（或内联到 Step 5 区域）
+- App.tsx：生成中状态从 spinner 切换到 Stepper
+- 复用现有 `globalGenerationSettings.outputLanguage`，无需新增状态
+
+### 验收标准
+
+- [ ] 生成开始即显示 Stepper，节点 1 高亮"进行中"
+- [ ] 心跳文案每 20s 左右切换，语言与全局设置一致
+- [ ] 已用时间每秒刷新，格式 `mm:ss`
+- [ ] 生成完成后节点 1 变绿勾，节点 2 快速闪过，Stepper 消失
+- [ ] 切语言后（zh↔en）下次生成文案随之变化
+
+---
+
+## 12. Build App 自检自修复 - acorn 规则化修复增强
+
+**优先级**：🔴 高 | **状态**：待实施 | **改动量**：小改动（增强现有 detectJsErrors）
+
+### 背景
+
+v1.3.15 已有 `detectJsErrors`（acorn 检测 JS 语法错误），但**只检测不修复**。常见的可规则化修复的错误（缺分号、缺逗号、多余尾逗号、单引号/双引号不匹配）目前都依赖 B model 修复，浪费 token。
+
+### 目标
+
+把 acorn 从"只检测"升级为"检测 + 规则化修复"，能自动修掉一类低级语法错误，让 B model 只处理真正需要语义理解的错误。
+
+### 方案
+
+#### 12.1 可规则化修复的错误类型
+
+| 错误类型 | acorn 报错信息 | 修复策略 |
+|---------|---------------|---------|
+| 缺分号 | `Unexpected token` 后跟行尾 | 在报错位置前插入 `;` |
+| 缺逗号 | `Unexpected token }` 或 `Unexpected identifier` | 在报错位置前插入 `,` |
+| 多余尾逗号 | `Unexpected token )` 在函数调用末尾 | 删除尾逗号 |
+| 单引号字符串未闭合 | `Unterminated string constant` | 补 `'` 或改用模板字符串 |
+| 对象字面量缺冒号 | `Unexpected token ,` 在对象属性后 | 插入 `:` |
+
+#### 12.2 修复循环
+
+```ts
+function repairJsErrors(jsCode: string): { code: string; repairs: string[] } {
+  let code = jsCode;
+  const repairs: string[] = [];
+  for (let i = 0; i < 5; i++) {  // 最多 5 轮，避免死循环
+    const errors = detectJsErrors(code);
+    if (errors.length === 0) break;
+    const fixed = applyRuleBasedFix(code, errors[0]);  // 每轮只修第一个错误
+    if (!fixed) break;  // 无法规则化修复，交给 B model
+    repairs.push(`修复: ${errors[0]}`);
+    code = fixed.code;
+  }
+  return { code, repairs };
+}
+```
+
+#### 12.3 与现有流程的整合
+
+```
+generate-app-code 端点：
+  rawHtml = AI 生成
+  ↓
+  postProcessHtml(rawHtml)  // cheerio 修复 HTML（已有）
+  ↓
+  repairJsErrors(extractedJs)  // 新增：acorn 规则化修复
+  ↓
+  detectJsErrors(repairedJs)   // 复查，剩余错误透传给前端
+  ↓
+  返回 { code, _meta: { htmlRepairs, jsRepairs, jsErrors } }
+```
+
+### 改动范围
+
+- `server.ts`：新增 `repairJsErrors` + `applyRuleBasedFix` 函数
+- `generate-app-code` 端点：在 `detectJsErrors` 前调用 `repairJsErrors`
+- `_meta` 新增 `jsRepairs` 字段（修复记录）
+
+### 验收标准
+
+- [ ] 喂入"缺分号"的 JS，能自动修复并通过 acorn 复查
+- [ ] 喂入"缺逗号"的 JS，能自动修复
+- [ ] 无法规则化修复的错误（如真正的语法结构错误）仍透传到 `jsErrors`
+- [ ] `_meta.jsRepairs` 记录每条修复
+- [ ] 修复循环有上限（5 轮），不会死循环
+
+---
+
+## 13. Build App 自检自修复 - iframe 检测能力
+
+**优先级**：🔴 高 | **状态**：待实施 | **改动量**：中改动（新增前端检测模块）
+
+### 背景
+
+当前只有后端静态检测（cheerio+acorn），无法发现运行时错误（如 `undefined is not a function`、DOM 元素不存在、事件绑定失败）。需要前端 iframe 动态加载生成的 HTML，捕获运行时错误。
+
+### 目标
+
+A model 生成代码并立即展示给用户后，后台用隐藏 iframe 加载同一份 HTML，捕获：
+- JS 运行时错误（`window.onerror` + `unhandledrejection`）
+- 关键 DOM 元素是否存在
+- 轻量交互验证（点击主按钮是否触发预期行为）
+- 渲染检查（iframe body 是否有可见内容）
+
+### 方案
+
+#### 13.1 检测流程
+
+```
+A model 生成 → 立即展示给用户
+                ↓（后台并行）
+                iframe 加载 HTML
+                ↓
+                ├─ window.onerror → 收集 JS 错误
+                ├─ unhandledrejection → 收集 Promise 错误
+                ├─ DOM 检查：document.querySelectorAll('[id]') 是否有预期元素
+                ├─ 渲染检查：document.body.scrollHeight > 0
+                └─ 轻量交互：dispatchEvent(new Event('click')) on 主按钮
+                ↓
+                2-3s 后汇总检测结果
+                ├─ 无错误 → 静默通过
+                └─ 有错误 → 触发 #14 B model 修复
+```
+
+#### 13.2 检测能力清单
+
+| 检测项 | 实现方式 | 能发现的问题 |
+|-------|---------|------------|
+| JS 错误捕获 | `iframe.contentWindow.onerror` | undefined 访问、类型错误、函数调用失败 |
+| Promise 错误 | `iframe.contentWindow.addEventListener('unhandledrejection')` | async 错误未捕获 |
+| DOM 元素检查 | `querySelectorAll('[id]')` 列表 | 关键元素是否存在 |
+| 渲染检查 | `body.scrollHeight / offsetWidth` | 白屏、布局塌陷 |
+| 轻量交互 | `dispatchEvent(new Event('click'))` | 事件绑定失败、状态切换异常 |
+
+#### 13.3 安全边界
+
+- iframe 用 `sandbox="allow-scripts"` 加载，禁止访问父窗口
+- 检测时长硬上限 5s，超时即判定"检测失败"（不阻塞用户）
+- 检测过程不影响用户已看到的 preview（独立隐藏 iframe）
+
+### 改动范围
+
+- 新增 `src/utils/iframeValidator.ts`
+- App.tsx：生成完成后异步触发 iframe 检测
+- 检测结果存入 state，供 #15 UI 整合层使用
+
+### 验收标准
+
+- [ ] 喂入含 `undefinedFunc()` 的 HTML，能捕获到 ReferenceError
+- [ ] 喂入 body 为空的 HTML，能检测到"渲染异常"
+- [ ] 检测在 5s 内完成，超时有兜底
+- [ ] 检测过程不影响用户操作（独立 iframe）
+- [ ] 检测结果可被 #15 的 UI 流程消费
+
+---
+
+## 14. Build App 自检自修复 - B model 修复端点
+
+**优先级**：🔴 高 | **状态**：待实施 | **改动量**：中改动（新增后端端点）
+
+### 背景
+
+#12 acorn 修复只能处理规则化语法错误，#13 iframe 检测只能发现问题。真正"修代码"需要 AI 理解错误语义并重写有问题的部分——这是 B model 的职责。
+
+### 目标
+
+新增后端端点，接收"原代码 + 错误列表"，调用 B model 生成修复版，存为新版本（`model=ai-self-check`），返回给前端供版本对比。
+
+### 方案
+
+#### 14.1 端点契约
+
+```
+POST /api/projects/:id/app-code/:moduleId/repair
+Body: {
+  versionId: string,        // 原版本 id
+  errors: string[],         // 来自 #12 #13 的错误列表
+  repairModel?: {           // 可选，默认从 ai_entry_model_settings 读
+    provider: string,
+    model: string,
+  }
+}
+Response: {
+  newVersionId: string,
+  code: string,
+  _meta: { aiMeta, htmlRepairs, jsErrors }
+}
+```
+
+#### 14.2 修复 Prompt 结构
+
+```ts
+const REPAIR_SYSTEM_PROMPT = `
+你是一名前端代码修复专家。下面是一段有错误的 HTML 应用代码，以及检测到的错误列表。
+请基于错误列表修复代码，保留所有正确部分不变，只修改有问题的部分。
+- 输出完整的修复后 HTML（不要 diff）
+- 不要解释，直接输出代码
+- 保持原有视觉风格和交互逻辑
+- 确保所有 HTML 标签严格闭合，最后一个字符是 </html>
+`;
+
+const REPAIR_USER_PROMPT = `
+## 原代码
+${originalCode}
+
+## 检测到的错误
+${errors.map((e, i) => `${i+1}. ${e}`).join('\n')}
+
+请修复以上错误，输出完整 HTML。
+`;
+```
+
+#### 14.3 版本管理
+
+- 修复版存为新版本，`model = "ai-self-check"`，`versionName = "AI 自检修复 · ${时间}"`
+- 不自动激活，由用户在版本对比后决定是否切换
+- 与 v1.3.15 的多版本管理（`saveGeneratedAppCodeVersion`）对接
+
+### 改动范围
+
+- `server.ts`：新增 `POST /api/projects/:id/app-code/:moduleId/repair` 端点
+- 复用现有 `callAIByProvider` + `postProcessHtml` + `detectJsErrors`
+- 复用现有 `saveGeneratedAppCodeVersion` 存新版本
+
+### 验收标准
+
+- [ ] curl 调用端点，传入错误列表，能返回修复版 code
+- [ ] 修复版存为新版本，model 标记为 `ai-self-check`
+- [ ] 修复版同样经过 cheerio+acorn 后处理
+- [ ] 原版本不被修改
+- [ ] 超时配置 ≥ 600000ms（与 generate-app-code 一致）
+
+---
+
+## 15. Build App 自检自修复 - 后台非阻塞流程 UI + 锁定编辑
+
+**优先级**：🔴 高 | **状态**：待实施 | **改动量**：中大改动（前端流程整合）
+
+### 背景
+
+#12 #13 #14 是三个独立能力，本项是把它们串成完整流程的 UI 整合层。核心原则（Johnson 原话）：
+
+> "生成代码后立即展示给用户看，哪怕要走自检和修复流程也要先把最开始的代码结果 preview 给用户。"
+> "如果有 AI 修复在执行，就不要让用户编辑代码，除非用户把 AI 检测+修复流程给手动终止了。"
+
+### 目标
+
+A model 生成完成后：
+1. 立即展示 preview（不等检测/修复）
+2. 后台并行跑 #12（已在前置环节完成）+ #13 iframe 检测
+3. 检测有问题才触发 #14 B model 修复（非阻塞，状态条提示）
+4. 修复期间锁定代码编辑，用户可手动终止流程
+
+### 方案
+
+#### 15.1 完整流程
+
+```
+Step 1: A model 生成 (400s) — 显示 #11 Stepper
+    ↓
+Step 2: 即时后处理 (<1s) — cheerio + acorn 规则化修复（#12）
+    ↓
+✅ 立即展示给用户（preview + code 可切换）
+    │
+    │  后台并行：
+    │  Step 3: iframe 检测 (2-3s)（#13）
+    │    ├─ 无错误 → 静默通过，状态条显示"自检通过"
+    │    └─ 有错误 → Step 4
+    │  Step 4: B model 修复 (400s)（#14）
+    │    → 生成新版本 model=ai-self-check
+    │    → 非阻塞通知用户"修复完成，是否查看修复版？"
+    └─ 用户可继续操作
+```
+
+#### 15.2 状态条 UI
+
+preview 顶部新增非阻塞状态条（不遮挡内容）：
+
+```
+状态 1（检测中）：🔍 正在自检代码... [查看详情]
+状态 2（检测通过）：✅ 自检通过
+状态 3（修复中）：🔧 AI 正在修复 3 个问题... [终止] [查看详情]
+状态 4（修复完成）：✅ 修复版已生成 [查看修复版] [忽略]
+状态 5（用户终止）：⚠️ 已终止自检流程，代码可编辑
+```
+
+#### 15.3 代码编辑锁定
+
+修复期间（状态 3）：
+- Code 视图 textarea 设为 `readOnly`
+- 顶部提示"AI 修复进行中，代码已锁定"
+- 提供"终止 AI 检测+修复"按钮
+- 用户点击终止 → 状态 5 → 恢复编辑能力
+
+#### 15.4 版本对比
+
+修复完成后，状态 4 的"查看修复版"按钮：
+- 打开版本对比弹窗（左右分栏：原版 vs 修复版）
+- preview 各自渲染
+- 用户选择"使用修复版"（激活修复版）或"保留原版"
+
+### 改动范围
+
+- `App.tsx`：新增 `selfCheckState`（idle/checking/clean/repairing/done/aborted）
+- 新增状态条组件
+- Code 视图根据 `selfCheckState` 控制 `readOnly`
+- 串联 #12 #13 #14 的调用时序
+- 版本对比弹窗（可复用现有版本切换 UI）
+
+### 验收标准
+
+- [ ] A model 生成完成后，preview 立即可见，不等 iframe 检测
+- [ ] 后台 iframe 检测在 5s 内完成，无错误时状态条静默显示"自检通过"
+- [ ] 有错误时自动触发 B model 修复，状态条显示"修复中"
+- [ ] 修复期间 Code 视图只读，顶部有锁定提示
+- [ ] "终止"按钮可中止修复流程，恢复编辑能力
+- [ ] 修复完成后非阻塞通知，不强制切换 preview
+- [ ] 版本对比弹窗能左右分栏预览原版/修复版
+
+### 依赖
+
+- #12 acorn 规则化修复（前置）
+- #13 iframe 检测（前置）
+- #14 B model 修复端点（前置）

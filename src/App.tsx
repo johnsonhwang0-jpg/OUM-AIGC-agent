@@ -60,6 +60,7 @@ import { ModuleSidebar } from "./components/ModuleSidebar";
 import { NewProjectModal, type NewProjectResult } from "./components/NewProjectModal";
 import { TaskManager } from "./components/TaskManager";
 import { HomeView, type HomeProject } from "./components/HomeView";
+import { BuildProgressStepper } from "./components/BuildProgressStepper";
 import {
   ModelSelector,
   bootstrapModelSelections,
@@ -310,6 +311,8 @@ function greet(name) {
   const [primaryColor, setPrimaryColor] = useState<string>('#06b6d4');
   // null=未在生成；某 string=该 moduleId 正在生成（禁止并发，同一时间只允许一个）
   const [generatingModuleId, setGeneratingModuleId] = useState<string | null>(null);
+  // 生成开始的 timestamp（ms），用于 BuildProgressStepper 计算已用时间
+  const [buildStartTime, setBuildStartTime] = useState<number | null>(null);
   // 兼容旧代码的派生布尔
   const isGeneratingApp = generatingModuleId !== null;
   const [finalCode, setFinalCode] = useState<string>('');
@@ -410,7 +413,8 @@ function greet(name) {
   };
 
   // 格式化版本显示名：模型名 + 时间（不显示切片名，同一切片下切换场景里切片名是冗余的）
-  const formatVersionLabel = (v: { model: string; createdAt: string }): string => {
+  // 如果 versionName 含 "(edited)"，在末尾追加 (edited) 标记
+  const formatVersionLabel = (v: { model: string; createdAt: string; versionName?: string }): string => {
     const modelName = v.model || "unknown";
     // createdAt 是 ISO 字符串，转成 MM-DD HH:mm 显示
     let timeStr = "";
@@ -420,7 +424,8 @@ function greet(name) {
     } catch {
       timeStr = v.createdAt?.slice(5, 16)?.replace("T", " ") || "";
     }
-    return `${modelName} · ${timeStr}`;
+    const edited = v.versionName?.includes("(edited)") ? " (edited)" : "";
+    return `${modelName} · ${timeStr}${edited}`;
   };
 
   // 切换到指定版本：后端 activate + 前端拉 code
@@ -2402,6 +2407,7 @@ ${script.conclusion}
     // 记录本次生成针对的切片，用于生成完成时判断是否要更新预览
     const targetModuleId = selectedStep5ModuleId;
     setGeneratingModuleId(targetModuleId);
+    setBuildStartTime(Date.now());
     // 进入生成态时清空预览，让 spinner 有干净的视觉
     if (targetModuleId === selectedStep5ModuleId) {
       setFinalCode('');
@@ -2519,6 +2525,7 @@ ${script.conclusion}
         if (codexAbortRef.current) {
           // 用户主动停止，不拉结果，直接返回
           setGeneratingModuleId(null);
+          setBuildStartTime(null);
           return;
         }
 
@@ -2637,12 +2644,14 @@ ${script.conclusion}
       }
 
       setGeneratingModuleId(null);
+      setBuildStartTime(null);
       setCodexRunStatus('completed');
       addAgentMessage(language === "en"
         ? `✅ **Scenario simulation game generated successfully!**\n\nYou can preview the effect on the right, or switch to the code view to see the HTML source code.`
         : `✅ **场景模拟游戏生成完成！**\n\n你可以在右侧预览效果，或切换到代码视图查看 HTML 源码。`, 'text');
     } catch (err: any) {
       setGeneratingModuleId(null);
+      setBuildStartTime(null);
       setCodexRunStatus('failed');
       const message = err?.message || (language === "en" ? "Unknown error" : "未知错误");
       // 仅当用户仍停留在生成切片上时，才把错误占位 HTML 塞进预览区
@@ -4687,14 +4696,12 @@ API地址：https://api.deepseek.com/chat/completions`}
                   </div>
 
                   <div className="flex-1 overflow-auto bg-[#0a0a0f] select-text w-full max-w-full flex flex-col">
-                    {/* 仅当当前选中的切片正在生成时才显示 spinner；其他切片的预览不受影响 */}
+                    {/* 仅当当前选中的切片正在生成时才显示 Stepper；其他切片的预览不受影响 */}
                     {isGeneratingApp && selectedStep5ModuleId === generatingModuleId ? (
-                      <div className="flex flex-col items-center justify-center flex-1 gap-4 text-cyan-500 animate-pulse py-12">
-                        <Terminal className="w-10 h-10 animate-spin" />
-                        <div className="text-center font-sans font-semibold text-sm">
-                          {">"} {language === "en" ? "AI is generating the scene simulation game..." : "AI 正在生成场景模拟游戏..."}
-                        </div>
-                      </div>
+                      <BuildProgressStepper
+                        language={language}
+                        startTime={buildStartTime ?? Date.now()}
+                      />
                     ) : finalCode ? (
                       outputTab === 'preview' ? (
                         <iframe
@@ -4711,24 +4718,19 @@ API地址：https://api.deepseek.com/chat/completions`}
                             </span>
                             <button
                               onClick={() => {
-                                if (!currentProjectId || !selectedStep5ModuleId) return;
-                                fetch(`/api/projects/${currentProjectId}/app-code`, {
-                                  method: 'POST',
+                                if (!currentProjectId || !selectedStep5ModuleId || !activeVersionId) return;
+                                fetch(`/api/projects/${currentProjectId}/app-code-version/${activeVersionId}`, {
+                                  method: 'PUT',
                                   headers: { 'Content-Type': 'application/json' },
-                                  body: JSON.stringify({
-                                    moduleId: selectedStep5ModuleId,
-                                    code: finalCode,
-                                    versionName: `${modules.find(m => m.id === selectedStep5ModuleId)?.title || selectedStep5ModuleId}_manual-edit_${new Date().toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }).replace(/[\/\s:]/g, "")}`,
-                                    model: "manual-edit",
-                                  })
+                                  body: JSON.stringify({ code: finalCode })
                                 }).then(() => currentProjectId && refreshAppCodeVersions(currentProjectId, selectedStep5ModuleId))
                                   .catch(err => console.error("Failed to save edited code:", err));
                               }}
                               className="px-2 py-0.5 rounded text-[9px] font-bold bg-cyan-500/10 text-cyan-400 border border-cyan-500/20 hover:bg-cyan-500/20 transition cursor-pointer"
-                              title={language === "en" ? "Save as new version" : "保存为新版本"}
+                              title={language === "en" ? "Save changes to current version" : "保存修改到当前版本"}
                             >
                               <Save className="w-2.5 h-2.5 inline mr-1" />
-                              {language === "en" ? "Save as version" : "存为新版本"}
+                              {language === "en" ? "Save" : "保存修改"}
                             </button>
                           </div>
                           <textarea
