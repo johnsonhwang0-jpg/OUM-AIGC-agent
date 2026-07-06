@@ -48,9 +48,9 @@ export interface VersionEntry {
 export const VERSION_HISTORY: VersionEntry[] = [
   {
     version: "1.3.15",
-    updatedAt: "",
-    gitCommit: "",
-    note: "",
+    updatedAt: "2026-07-06 17:24:03 +0800",
+    gitCommit: "438f4a0",
+    note: "feat: harden build app pipeline with post-processing and timeout guards",
     changes: [
       "Build App 代码质量工程防御：新增 postProcessHtml（cheerio 解析修复标签嵌套错乱、未闭合标签、杂质内容）和 detectJsErrors（acorn 检测 <script> 块 JS 语法错误），在 generate-app-code 端点返回前调用，修复结果透传到 _meta.htmlRepairs / _meta.jsErrors。",
       "工程链路超时加固：后端 server.timeout / keepAliveTimeout 显式设为 600000ms（10 分钟），headersTimeout 设为 610000ms，避免 400-500s 的 AI 生成请求被默认 120s 超时掐断；前端 fetch 加 AbortController 10 分钟超时保护。",
