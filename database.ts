@@ -15,7 +15,7 @@ const DB_PATH = path.join(process.cwd(), "booktogame.db");
 const DB_BACKUP_DIR = path.join(process.cwd(), ".db-backups");
 
 // 数据库 schema 版本号，每次修改 schema 时递增
-const CURRENT_SCHEMA_VERSION = 8;
+const CURRENT_SCHEMA_VERSION = 9;
 
 /**
  * 在修改数据库 schema 前创建备份
@@ -205,6 +205,9 @@ export interface CodexConfig {
   defaultSandbox: "read-only" | "workspace-write";  // 默认 read-only
   defaultTimeoutSeconds: number;  // 30-1800，默认 120
   defaultSkills: string;   // 逗号分隔的 skill 名（如 "$using-superpowers,$test-driven-development"），可为空
+  defaultModel: string;    // Codex API model，默认 gpt-5.5
+  defaultReasoningEffort: "low" | "medium" | "high" | "xhigh"; // 默认 medium
+  fastMode: boolean;       // 是否启用 Codex API fast_mode，默认 false
   createdAt: string;
   updatedAt: string;
 }
@@ -457,6 +460,9 @@ async function initDatabase(): Promise<Database> {
       defaultSandbox TEXT NOT NULL DEFAULT 'read-only',
       defaultTimeoutSeconds INTEGER NOT NULL DEFAULT 120,
       defaultSkills TEXT NOT NULL DEFAULT '',
+      defaultModel TEXT NOT NULL DEFAULT 'gpt-5.5',
+      defaultReasoningEffort TEXT NOT NULL DEFAULT 'medium',
+      fastMode INTEGER NOT NULL DEFAULT 0,
       createdAt TEXT NOT NULL,
       updatedAt TEXT NOT NULL
     )
@@ -600,6 +606,17 @@ async function initDatabase(): Promise<Database> {
       )
     `);
     setSchemaVersion(database, 8);
+  }
+
+  // v8 → v9: 合并 main 与本地 Codex 迁移后的兼容修复
+  // 两条分支曾同时占用 v6：main 用于 projects.sourceType，本地分支用于 Codex 参数。
+  // 因此这里用 safeAlter 再补齐两边字段，确保已经处在旧 v6/v8 的本地数据库也不会漏迁移。
+  if (currentVersion < 9) {
+    safeAlter(database, `ALTER TABLE projects ADD COLUMN sourceType TEXT DEFAULT 'pdf'`, "projects.sourceType");
+    safeAlter(database, `ALTER TABLE codex_configs ADD COLUMN defaultModel TEXT NOT NULL DEFAULT 'gpt-5.5'`, "codex_configs.defaultModel");
+    safeAlter(database, `ALTER TABLE codex_configs ADD COLUMN defaultReasoningEffort TEXT NOT NULL DEFAULT 'medium'`, "codex_configs.defaultReasoningEffort");
+    safeAlter(database, `ALTER TABLE codex_configs ADD COLUMN fastMode INTEGER NOT NULL DEFAULT 0`, "codex_configs.fastMode");
+    setSchemaVersion(database, 9);
   }
 
   saveDatabase(database);
@@ -1831,7 +1848,7 @@ const CODEX_CONFIG_ID = "codex-default";
 export async function getCodexConfig(): Promise<CodexConfig | null> {
   const database = await getDatabase();
   const result = database.exec(
-    `SELECT id, token, defaultSandbox, defaultTimeoutSeconds, defaultSkills, createdAt, updatedAt FROM codex_configs WHERE id = ?`,
+    `SELECT id, token, defaultSandbox, defaultTimeoutSeconds, defaultSkills, defaultModel, defaultReasoningEffort, fastMode, createdAt, updatedAt FROM codex_configs WHERE id = ?`,
     [CODEX_CONFIG_ID]
   );
   if (result.length === 0 || result[0].values.length === 0) return null;
@@ -1842,8 +1859,11 @@ export async function getCodexConfig(): Promise<CodexConfig | null> {
     defaultSandbox: row[2] as "read-only" | "workspace-write",
     defaultTimeoutSeconds: row[3] as number,
     defaultSkills: row[4] as string,
-    createdAt: row[5] as string,
-    updatedAt: row[6] as string,
+    defaultModel: row[5] as string,
+    defaultReasoningEffort: row[6] as "low" | "medium" | "high" | "xhigh",
+    fastMode: row[7] === 1,
+    createdAt: row[8] as string,
+    updatedAt: row[9] as string,
   };
 }
 
@@ -1852,6 +1872,9 @@ export async function upsertCodexConfig(data: {
   defaultSandbox: "read-only" | "workspace-write";
   defaultTimeoutSeconds: number;
   defaultSkills: string;
+  defaultModel: string;
+  defaultReasoningEffort: "low" | "medium" | "high" | "xhigh";
+  fastMode: boolean;
 }): Promise<CodexConfig> {
   const database = await getDatabase();
   const now = new Date().toISOString();
@@ -1859,8 +1882,8 @@ export async function upsertCodexConfig(data: {
 
   if (existing) {
     database.run(
-      `UPDATE codex_configs SET token=?, defaultSandbox=?, defaultTimeoutSeconds=?, defaultSkills=?, updatedAt=? WHERE id=?`,
-      [data.token, data.defaultSandbox, data.defaultTimeoutSeconds, data.defaultSkills, now, CODEX_CONFIG_ID]
+      `UPDATE codex_configs SET token=?, defaultSandbox=?, defaultTimeoutSeconds=?, defaultSkills=?, defaultModel=?, defaultReasoningEffort=?, fastMode=?, updatedAt=? WHERE id=?`,
+      [data.token, data.defaultSandbox, data.defaultTimeoutSeconds, data.defaultSkills, data.defaultModel, data.defaultReasoningEffort, data.fastMode ? 1 : 0, now, CODEX_CONFIG_ID]
     );
     saveDatabase(database);
     return {
@@ -1869,13 +1892,16 @@ export async function upsertCodexConfig(data: {
       defaultSandbox: data.defaultSandbox,
       defaultTimeoutSeconds: data.defaultTimeoutSeconds,
       defaultSkills: data.defaultSkills,
+      defaultModel: data.defaultModel,
+      defaultReasoningEffort: data.defaultReasoningEffort,
+      fastMode: data.fastMode,
       updatedAt: now,
     };
   }
 
   database.run(
-    `INSERT INTO codex_configs (id, token, defaultSandbox, defaultTimeoutSeconds, defaultSkills, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    [CODEX_CONFIG_ID, data.token, data.defaultSandbox, data.defaultTimeoutSeconds, data.defaultSkills, now, now]
+    `INSERT INTO codex_configs (id, token, defaultSandbox, defaultTimeoutSeconds, defaultSkills, defaultModel, defaultReasoningEffort, fastMode, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [CODEX_CONFIG_ID, data.token, data.defaultSandbox, data.defaultTimeoutSeconds, data.defaultSkills, data.defaultModel, data.defaultReasoningEffort, data.fastMode ? 1 : 0, now, now]
   );
   saveDatabase(database);
   return {
@@ -1884,6 +1910,9 @@ export async function upsertCodexConfig(data: {
     defaultSandbox: data.defaultSandbox,
     defaultTimeoutSeconds: data.defaultTimeoutSeconds,
     defaultSkills: data.defaultSkills,
+    defaultModel: data.defaultModel,
+    defaultReasoningEffort: data.defaultReasoningEffort,
+    fastMode: data.fastMode,
     createdAt: now,
     updatedAt: now,
   };

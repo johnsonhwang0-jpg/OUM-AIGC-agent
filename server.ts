@@ -3,10 +3,14 @@ import path from "path";
 import { execSync } from "child_process";
 import dotenv from "dotenv";
 import { createServer as createViteServer } from "vite";
+import { installHttpSocketErrorHandlers } from "./http-socket-guard.js";
+import { installStdioErrorHandlers } from "./stdio-guard.js";
 import { extractCompleteJsonContent, streamChatCompletion } from "./ai-stream.js";
 import { applyPromptTemplate } from "./prompt-template.js";
+import { buildCodexRunRequestBody, normalizeCodexConfig, type CodexReasoningEffort } from "./codex-api.js";
 import { appendGenerationContext } from "./generation-context.js";
 import { isAiEntryCallSite } from "./ai-entry-model-settings.js";
+import { formatProjectSummaryForLog } from "./logging.js";
 import {
   createProject,
   updateProject,
@@ -76,6 +80,8 @@ import {
   registerSseClient,
   unregisterSseClient,
 } from "./orchestrator.js";
+
+installStdioErrorHandlers();
 
 // Load environment variables
 const SERVER_VERSION = "v1.2.1-stage-serial";
@@ -300,16 +306,16 @@ function buildCodexPrompt(systemInstruction: string, promptText: string, cfg: an
 }
 
 /** 步骤 1：创建 Codex run，返回 runId */
-async function startCodexRun(promptText: string, systemInstruction: string): Promise<{ runId: string; sandbox: string; timeoutSeconds: number }> {
+async function startCodexRun(promptText: string, systemInstruction: string): Promise<{ runId: string; sandbox: string; timeoutSeconds: number; model: string; reasoningEffort: string; fastMode: boolean }> {
   const cfg = await getCodexConfig();
   if (!cfg || !cfg.token) {
     throw new Error("Codex 未配置：请在 Setting → AI 调用 → Codex CLI 中配置 Token");
   }
   const fullPrompt = buildCodexPrompt(systemInstruction, promptText, cfg);
-  const sandbox = cfg.defaultSandbox === "workspace-write" ? "workspace-write" : "read-only";
-  const timeoutSeconds = Math.min(1800, Math.max(30, cfg.defaultTimeoutSeconds || 120));
+  const normalizedCfg = normalizeCodexConfig(cfg);
+  const runBody = buildCodexRunRequestBody(fullPrompt, normalizedCfg);
 
-  console.log(`🔄 [startCodexRun] sandbox=${sandbox} timeout=${timeoutSeconds}s`);
+  console.log(`🔄 [startCodexRun] sandbox=${runBody.sandbox} timeout=${runBody.timeout_seconds}s model=${runBody.model} reasoning=${runBody.reasoning_effort} fast=${runBody.fast_mode}`);
 
   const createRes = await fetch(`${CODEX_API_BASE_URL}/runs`, {
     method: "POST",
@@ -318,7 +324,7 @@ async function startCodexRun(promptText: string, systemInstruction: string): Pro
       "Content-Type": "application/json",
       "Accept": "application/json",
     },
-    body: JSON.stringify({ prompt: fullPrompt, sandbox, timeout_seconds: timeoutSeconds }),
+    body: JSON.stringify(runBody),
   });
   if (!createRes.ok) {
     const errText = await createRes.text();
@@ -330,7 +336,14 @@ async function startCodexRun(promptText: string, systemInstruction: string): Pro
     throw new Error(`Codex create run returned no id: ${JSON.stringify(createData).slice(0, 300)}`);
   }
   console.log(`✅ [startCodexRun] run created: ${runId}`);
-  return { runId, sandbox, timeoutSeconds };
+  return {
+    runId,
+    sandbox: runBody.sandbox,
+    timeoutSeconds: runBody.timeout_seconds,
+    model: runBody.model,
+    reasoningEffort: runBody.reasoning_effort,
+    fastMode: runBody.fast_mode,
+  };
 }
 
 /** 步骤 2：查询 Codex run 状态（单次轮询，不阻塞） */
@@ -383,7 +396,7 @@ async function getCodexRunResult(runId: string): Promise<{ code: string; rawCode
       const artifactsData = await artifactsRes.json();
       const artifacts: Array<{ id: string; name: string; relative_path: string; size: number; content_type: string }> = artifactsData.artifacts || [];
       // 优先选 .html 文件，其次选 index.* / 任意 HTML
-      const htmlArtifact = artifacts.find(a => /\.html$/i.test(a.name)) || artifacts.find(a => /index/i.test(a.name));
+      const htmlArtifact = artifacts.find(a => /\.html?$/i.test(a.name)) || artifacts.find(a => /index/i.test(a.name));
       if (htmlArtifact) {
         const dlRes = await fetch(`${CODEX_API_BASE_URL}/runs/${runId}/artifacts/${htmlArtifact.id}/download`, {
           headers: { "Authorization": `Bearer ${cfg.token}` },
@@ -805,7 +818,7 @@ app.get("/api/projects/:id", async (req, res) => {
   try {
     console.log("📥 GET /api/projects/:id called:", req.params.id);
     const project = await getProject(req.params.id);
-    console.log("📋 Project found:", project ? "yes" : "no", project);
+    console.log(`📋 Project found: ${project ? "yes" : "no"} ${formatProjectSummaryForLog(project)}`);
     if (!project) {
       return res.status(404).json({ error: "Project not found" });
     }
@@ -1864,9 +1877,9 @@ DELIVERABLE: Write the complete HTML game to output/index.html. Do not output HT
         })
       : defaultPromptText;
 
-    const { runId, sandbox, timeoutSeconds } = await startCodexRun(promptText, systemInstruction);
+    const { runId, sandbox, timeoutSeconds, model, reasoningEffort, fastMode } = await startCodexRun(promptText, systemInstruction);
     res.json({
-      runId, sandbox, timeoutSeconds, status: "queued",
+      runId, sandbox, timeoutSeconds, model, reasoningEffort, fastMode, status: "queued",
       // 返回实际使用的 prompt 摘要供前端 Debug 面板显示
       systemPromptUsed: systemInstruction,
       promptTextUsed: promptText,
@@ -3345,18 +3358,26 @@ async function startServer() {
 
   app.put("/api/codex-config", async (req, res) => {
     try {
-      const { token, defaultSandbox, defaultTimeoutSeconds, defaultSkills } = req.body || {};
+      const { token, defaultSandbox, defaultTimeoutSeconds, defaultSkills, defaultModel, defaultReasoningEffort, fastMode } = req.body || {};
       if (!token || typeof token !== "string") {
         return res.status(400).json({ error: "token 是必填项" });
       }
-      const sandbox = defaultSandbox === "workspace-write" ? "workspace-write" : "read-only";
-      const timeout = Math.max(30, Math.min(1800, Number(defaultTimeoutSeconds) || 120));
-      const skills = typeof defaultSkills === "string" ? defaultSkills : "";
+      const normalized = normalizeCodexConfig({
+        defaultSandbox,
+        defaultTimeoutSeconds,
+        defaultSkills,
+        defaultModel,
+        defaultReasoningEffort,
+        fastMode,
+      });
       const saved = await upsertCodexConfig({
         token,
-        defaultSandbox: sandbox,
-        defaultTimeoutSeconds: timeout,
-        defaultSkills: skills,
+        defaultSandbox: normalized.defaultSandbox,
+        defaultTimeoutSeconds: normalized.defaultTimeoutSeconds,
+        defaultSkills: normalized.defaultSkills,
+        defaultModel: normalized.defaultModel,
+        defaultReasoningEffort: normalized.defaultReasoningEffort as CodexReasoningEffort,
+        fastMode: normalized.fastMode,
       });
       res.json(saved);
     } catch (error: any) {
@@ -3638,9 +3659,10 @@ async function startServer() {
     console.log(`🧹 已清理 ${staleCount} 个僵尸自动化任务（running → failed）`);
   }
 
-  app.listen(PORT, "0.0.0.0", () => {
+  const server = app.listen(PORT, "0.0.0.0", () => {
     console.log(`🚀 Full-stack Book-to-Game server running on http://0.0.0.0:${PORT} [${SERVER_VERSION}]`);
   });
+  installHttpSocketErrorHandlers(server);
 }
 
 startServer();

@@ -41,6 +41,9 @@ interface CodexConfig {
   defaultSandbox: "read-only" | "workspace-write";
   defaultTimeoutSeconds: number;
   defaultSkills: string;
+  defaultModel: string;
+  defaultReasoningEffort: "low" | "medium" | "high" | "xhigh";
+  fastMode: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -1816,6 +1819,9 @@ export function CodexTab({ language, onStatusChange }: { language: "zh" | "en"; 
   const [tokenConfirm, setTokenConfirm] = useState(""); // 编辑时需二次输入，避免误覆盖
   const [sandbox, setSandbox] = useState<"read-only" | "workspace-write">("read-only");
   const [timeout, setTimeout] = useState(120);
+  const [model, setModel] = useState("gpt-5.5");
+  const [reasoningEffort, setReasoningEffort] = useState<"low" | "medium" | "high" | "xhigh">("medium");
+  const [fastMode, setFastMode] = useState(false);
   const [skills, setSkills] = useState<string[]>([]);
   const [customSkillInput, setCustomSkillInput] = useState(""); // 自定义 skill 输入框
 
@@ -1831,6 +1837,9 @@ export function CodexTab({ language, onStatusChange }: { language: "zh" | "en"; 
         setConfig(data);
         setSandbox(data.defaultSandbox || "read-only");
         setTimeout(data.defaultTimeoutSeconds || 120);
+        setModel(data.defaultModel || "gpt-5.5");
+        setReasoningEffort(["low", "medium", "high", "xhigh"].includes(data.defaultReasoningEffort) ? data.defaultReasoningEffort : "medium");
+        setFastMode(data.fastMode === true);
         const skillArr = (data.defaultSkills || "").split(",").map((s: string) => s.trim()).filter(Boolean);
         setSkills(skillArr);
         onStatusChange?.(true, false); // 已配置，连接状态未知（不自动测）
@@ -1853,6 +1862,11 @@ export function CodexTab({ language, onStatusChange }: { language: "zh" | "en"; 
   const handleSave = async () => {
     if (timeout < 30 || timeout > 1800) {
       alert(t("超时时间必须在 30-1800 秒之间", "Timeout must be between 30-1800 seconds"));
+      return;
+    }
+    const finalModel = model.trim();
+    if (!finalModel) {
+      alert(t("请填写 Codex 模型", "Please fill in Codex model"));
       return;
     }
     // 决定最终用哪个 token
@@ -1891,6 +1905,9 @@ export function CodexTab({ language, onStatusChange }: { language: "zh" | "en"; 
           token: finalToken,
           defaultSandbox: sandbox,
           defaultTimeoutSeconds: timeout,
+          defaultModel: finalModel,
+          defaultReasoningEffort: reasoningEffort,
+          fastMode,
           defaultSkills: skills.join(","),
         }),
       });
@@ -1957,6 +1974,9 @@ export function CodexTab({ language, onStatusChange }: { language: "zh" | "en"; 
       setTokenConfirm("");
       setSandbox("read-only");
       setTimeout(120);
+      setModel("gpt-5.5");
+      setReasoningEffort("medium");
+      setFastMode(false);
       setSkills([]);
       setTestResult(null);
       onStatusChange?.(false, false); // 清除：未配置
@@ -2004,8 +2024,8 @@ export function CodexTab({ language, onStatusChange }: { language: "zh" | "en"; 
           </h2>
           <p className="text-sm text-slate-400">
             {t(
-              "Codex 是同事封装的 Agent 式 AI 执行服务，与 Model API 是两种不同的调用通道。这里只配置 Token 和默认参数，每个调用入口仍可单独选择是否使用 Codex。",
-              "Codex is an agent-style AI execution service wrapped by your colleague, different from Model API. Only Token and default params are configured here; each call site can independently choose whether to use Codex."
+              "Codex 是同事封装的 Agent 式 AI 执行服务，与 Model API 是两种不同的调用通道。这里配置 Token、模型、推理强度和默认执行参数。",
+              "Codex is an agent-style AI execution service wrapped by your colleague, different from Model API. Configure Token, model, reasoning effort, and default execution params here."
             )}
           </p>
         </div>
@@ -2038,6 +2058,69 @@ export function CodexTab({ language, onStatusChange }: { language: "zh" | "en"; 
                 ? t("Token 已保存。仅在需要更换时填写，修改其他设置可直接点保存。", "Token is saved. Only fill in when you need to change it; other settings can be saved directly.")
                 : t("从同事处获取，唯一凭据，固定调用 https://codex-api.tangyinx.com", "Obtained from your colleague. Single credential, fixed endpoint https://codex-api.tangyinx.com")}
             </p>
+          </div>
+
+          {/* Model Controls */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-sm font-medium text-slate-300 mb-2">
+                {t("默认模型", "Default Model")}
+              </label>
+              <input
+                type="text"
+                value={model}
+                onChange={e => setModel(e.target.value)}
+                placeholder="gpt-5.5"
+                className="w-full px-4 py-2.5 rounded-lg bg-black/40 border border-white/10 text-white text-sm font-mono focus:border-emerald-500/50 focus:outline-none transition"
+              />
+              <p className="text-xs text-slate-500 mt-1.5">
+                {t("不确定时使用 gpt-5.5；加速模式不会覆盖这里显式保存的模型。", "Use gpt-5.5 if unsure; fast mode does not override the explicitly saved model.")}
+              </p>
+            </div>
+
+            <div>
+              <label className="block text-sm font-medium text-slate-300 mb-2">
+                {t("推理强度", "Reasoning Effort")}
+              </label>
+              <select
+                value={reasoningEffort}
+                onChange={e => setReasoningEffort(e.target.value as "low" | "medium" | "high" | "xhigh")}
+                className="w-full px-4 py-2.5 rounded-lg bg-black/40 border border-white/10 text-white text-sm focus:border-emerald-500/50 focus:outline-none transition"
+              >
+                <option value="low">low</option>
+                <option value="medium">medium</option>
+                <option value="high">high</option>
+                <option value="xhigh">xhigh</option>
+              </select>
+              <p className="text-xs text-slate-500 mt-1.5">
+                {t("默认 medium；复杂构建可提高，快速试错可降低。", "Default is medium; raise it for complex builds, lower it for quick iteration.")}
+              </p>
+            </div>
+          </div>
+
+          {/* Fast Mode */}
+          <div className="flex items-start justify-between gap-4 rounded-lg bg-black/30 border border-white/10 p-4">
+            <div>
+              <label className="block text-sm font-medium text-slate-300">
+                {t("加速模式", "Fast Mode")}
+              </label>
+              <p className="text-xs text-slate-500 mt-1.5 leading-relaxed">
+                {t(
+                  "开启后会把 fast_mode=true 传给 Codex server。适合快速草稿或低成本试跑；正式输出建议关闭。",
+                  "Sends fast_mode=true to the Codex server. Useful for quick drafts or low-cost trials; keep it off for final builds."
+                )}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setFastMode(v => !v)}
+              className={`relative w-11 h-6 rounded-full border transition shrink-0 cursor-pointer ${
+                fastMode ? "bg-emerald-500/80 border-emerald-400" : "bg-white/10 border-white/15"
+              }`}
+              aria-pressed={fastMode}
+            >
+              <span className={`absolute top-0.5 w-5 h-5 rounded-full bg-white transition ${fastMode ? "left-5" : "left-0.5"}`} />
+            </button>
           </div>
 
           {/* Sandbox */}
@@ -2208,7 +2291,8 @@ export function CodexTab({ language, onStatusChange }: { language: "zh" | "en"; 
         <div className="mt-6 p-4 rounded-lg bg-blue-500/[0.03] border border-blue-500/10">
           <h3 className="text-sm font-semibold text-blue-300 mb-2">{t("Codex 与 Model API 的区别", "Codex vs Model API")}</h3>
           <ul className="text-xs text-slate-400 space-y-1.5 leading-relaxed">
-            <li>• {t("Codex 单 Token 认证，无 provider/model 概念；Model API 按 provider 配置 Key。", "Codex uses single Token auth, no provider/model concept; Model API configures Key per provider.")}</li>
+            <li>• {t("Codex 单 Token 认证，不使用 provider API Key；Model API 按 provider 配置 Key。", "Codex uses single Token auth and does not use provider API keys; Model API configures keys per provider.")}</li>
+            <li>• {t("Codex 模型由 Codex server 的 model / reasoning_effort / fast_mode 参数控制；它不使用 Model API 的 provider key。", "Codex model selection is controlled by Codex server's model / reasoning_effort / fast_mode params; it does not use Model API provider keys.")}</li>
             <li>• {t("Codex 是异步 Agent 执行（有 sandbox/timeout/skills）；Model API 是同步文本输入输出。", "Codex is async agent execution (with sandbox/timeout/skills); Model API is sync text in/out.")}</li>
             <li>• {t("两者完全独立维护，调用入口可二选一（仅 build 步支持 Codex）。", "Both are maintained independently; call sites can choose either (Codex only available in build step).")}</li>
           </ul>

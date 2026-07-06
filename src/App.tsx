@@ -374,6 +374,9 @@ function greet(name) {
   const [codexEvents, setCodexEvents] = useState<any[]>([]); // Codex Agent 执行事件流
   const [codexArtifacts, setCodexArtifacts] = useState<any[]>([]); // Codex 产物列表
   const [codexArtifactName, setCodexArtifactName] = useState<string>(''); // 实际下载的产物文件名
+  const [codexModel, setCodexModel] = useState<string>('');
+  const [codexReasoningEffort, setCodexReasoningEffort] = useState<string>('');
+  const [codexFastMode, setCodexFastMode] = useState<boolean>(false);
   const codexAbortRef = useRef(false); // 停止轮询标志
   useEffect(() => {
     fetch("/api/codex-config")
@@ -2472,6 +2475,9 @@ ${script.conclusion}
         setCodexEvents([]);
         setCodexArtifacts([]);
         setCodexArtifactName('');
+        setCodexModel(String(startData.model || ''));
+        setCodexReasoningEffort(String(startData.reasoningEffort || ''));
+        setCodexFastMode(startData.fastMode === true);
         setLastCodexRaw('');
         // 用后端返回的实际 prompt 更新 Debug 面板（而非旧的 fixedPrompt）
         if (startData.systemPromptUsed || startData.promptTextUsed) {
@@ -4399,6 +4405,9 @@ API地址：https://api.deepseek.com/chat/completions`}
               runId: codexRunId,
               runStatus: codexRunStatus,
               runElapsed: codexRunElapsed,
+              model: codexModel,
+              reasoningEffort: codexReasoningEffort,
+              fastMode: codexFastMode,
               events: codexEvents,
               artifacts: codexArtifacts,
               artifactName: codexArtifactName,
@@ -4524,6 +4533,11 @@ API地址：https://api.deepseek.com/chat/completions`}
                     {isGeneratingApp && buildMode === "codex" && (
                       <span className="text-[9px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400 animate-pulse shrink-0">
                         {codexRunStatus || 'starting'}{codexRunElapsed > 0 ? ` · ${codexRunElapsed}s` : ''}
+                      </span>
+                    )}
+                    {codexModel && (
+                      <span className="text-[9px] px-1.5 py-0.5 rounded bg-white/5 text-slate-400 font-mono shrink-0 max-w-[180px] truncate">
+                        {codexModel} · {codexReasoningEffort || 'medium'}{codexFastMode ? ' · fast' : ''}
                       </span>
                     )}
                     {!isGeneratingApp && codexRunStatus === 'completed' && (
