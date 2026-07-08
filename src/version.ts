@@ -48,9 +48,9 @@ export interface VersionEntry {
 export const VERSION_HISTORY: VersionEntry[] = [
   {
     version: "1.4.1",
-    updatedAt: "",
-    gitCommit: "",
-    note: "",
+    updatedAt: "2026-07-08 11:41:01 +0800",
+    gitCommit: "2669be9",
+    note: "feat: build app self-check and auto-repair pipeline with iframe validation",
     changes: [
       "Build App 自检自修复能力落地（#11-#15 全部实现）：A model 生成完成后立即展示 preview，后台并行跑 iframe 运行时检测，发现错误自动调 B model 修复端点生成 ai-self-check 新版本，非阻塞通知用户，修复期间锁定代码编辑，用户可手动终止流程。",
       "#12 acorn 规则化修复增强：新增 applyRuleBasedFix 处理 5 类 JS 语法错误（缺分号/缺逗号/尾逗号/字符串未闭合/缺冒号），repairJsErrors 最多 5 轮修复循环，每轮修第一个错误后重新解析，修复记录透传到 _meta.jsRepairs，generate-app-code 端点 postProcessHtml → repairJsErrors → detectJsErrors 顺序调用。",
