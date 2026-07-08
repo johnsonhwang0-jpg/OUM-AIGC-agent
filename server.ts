@@ -904,6 +904,159 @@ function detectJsErrors(html: string): string[] {
   return errors;
 }
 
+/**
+ * 规则化修复单个 JS 语法错误。
+ *
+ * 基于 acorn 报错信息匹配 5 类常见低级错误，返回修复后的代码和修复说明。
+ * 无法规则化修复时返回 null，交给 B model 处理。
+ *
+ * 注意：pos 是 acorn 报错的字符偏移量（0-based），指向"意外 token"的位置。
+ * 修复策略是在 pos 之前插入缺失的符号，或删除 pos 之前的尾逗号。
+ */
+function applyRuleBasedFix(jsCode: string, errorMessage: string, errPos: number): { code: string; fix: string } | null {
+  // pos 可能越界（acorn 偶尔会），做保护
+  const safePos = Math.min(errPos, jsCode.length);
+  const before = jsCode.substring(0, safePos);
+  const at = jsCode[safePos] || "";
+  const prevChar = before.trim().slice(-1);
+
+  // 1. 缺分号：Unexpected token 后跟行尾或新语句开头
+  //    acorn 报 "Unexpected token" 且前一个非空字符不是 ; { } ( , [ + - * / = < > & | ! ? : ;
+  if (/Unexpected token/i.test(errorMessage)) {
+    const noSemiBefore = !/[;{}(,[+\-*/=<>&|!?:]/.test(prevChar);
+    const newStatementStart = /^[a-zA-Z_$]/.test(at) || /^(function|const|let|var|return|if|for|while|switch|case|break|continue|class|new|throw|try|catch|finally|do)\b/.test(jsCode.substring(safePos));
+    if (noSemiBefore && newStatementStart && prevChar !== "" && prevChar !== "{") {
+      return { code: before + ";" + jsCode.substring(safePos), fix: `在 pos=${safePos} 前插入分号` };
+    }
+  }
+
+  // 2. 缺逗号：Unexpected token } 或 Unexpected identifier（在对象/数组/参数列表中）
+  if (/Unexpected token.*[}\])]/i.test(errorMessage) || /Unexpected identifier/i.test(errorMessage)) {
+    // 前一个非空字符是字面量/标识符结尾（字母 数字 引号 ) ] }）
+    if (/[a-zA-Z0-9"'\)\]]/.test(prevChar)) {
+      // 判断是否在对象字面量里（粗略：同行前面有 { 或 ,）
+      const lineStart = before.lastIndexOf("\n") + 1;
+      const lineBefore = before.substring(lineStart);
+      if (/[,{]/.test(lineBefore)) {
+        return { code: before + "," + jsCode.substring(safePos), fix: `在 pos=${safePos} 前插入逗号` };
+      }
+    }
+  }
+
+  // 3. 多余尾逗号：Unexpected token ) 或 } 在调用/对象末尾
+  if (/Unexpected token\s*[)\]]/i.test(errorMessage)) {
+    // pos 前一个非空字符是逗号
+    if (prevChar === ",") {
+      const trimmedBefore = before.replace(/,\s*$/, "");
+      return { code: trimmedBefore + jsCode.substring(safePos), fix: `在 pos=${safePos} 前删除多余尾逗号` };
+    }
+  }
+
+  // 4. 字符串未闭合：Unterminated string constant
+  if (/Unterminated string/i.test(errorMessage)) {
+    // 找到最近的引号开始位置，补上对应引号
+    const lastSingle = before.lastIndexOf("'");
+    const lastDouble = before.lastIndexOf('"');
+    const lastQuote = Math.max(lastSingle, lastDouble);
+    if (lastQuote >= 0) {
+      const quote = before[lastQuote];
+      // 简单处理：在 pos 位置补上对应引号（可能不完美，但能让 acorn 通过）
+      return { code: before + quote + jsCode.substring(safePos), fix: `在 pos=${safePos} 处补全未闭合字符串 ${quote}` };
+    }
+  }
+
+  // 5. 对象属性缺冒号：Unexpected token , 或 Unexpected token } 在属性后
+  if (/Unexpected token\s*[},]/i.test(errorMessage)) {
+    // 前一个 token 是标识符（字母结尾），同行有 { 但没有 :
+    if (/[a-zA-Z_$]/.test(prevChar)) {
+      const lineStart = before.lastIndexOf("\n") + 1;
+      const lineBefore = before.substring(lineStart);
+      if (/{/.test(lineBefore) && !/:\s*$/.test(lineBefore)) {
+        return { code: before + ":" + jsCode.substring(safePos), fix: `在 pos=${safePos} 前插入冒号` };
+      }
+    }
+  }
+
+  // 无法规则化修复
+  return null;
+}
+
+/**
+ * 规则化修复 JS 语法错误循环。
+ *
+ * 每轮：detectJsErrors → 取第一个错误 → applyRuleBasedFix
+ * 最多 5 轮，避免死循环。修复后重新提取 script 块拼回 HTML。
+ *
+ * 返回修复后的 HTML 和修复记录列表。
+ */
+function repairJsErrors(html: string): { code: string; repairs: string[] } {
+  const repairs: string[] = [];
+  let currentHtml = html;
+
+  for (let round = 0; round < 5; round++) {
+    // 提取所有 script 块，对每个块独立修复
+    const scriptRegex = /<script(?:\s+[^>]*)?>([\s\S]*?)<\/script>/gi;
+    let match: RegExpExecArray | null;
+    let scriptIndex = 0;
+    let modified = false;
+    const newScripts: { start: number; end: number; replacement: string }[] = [];
+
+    while ((match = scriptRegex.exec(currentHtml)) !== null) {
+      scriptIndex++;
+      const attrs = match[0].match(/<script([^>]*)>/i)?.[1] || "";
+      if (/\s+src\s*=/i.test(attrs)) continue;
+      if (/\s+type\s*=\s*["']?module["']?/i.test(attrs)) continue;
+
+      const jsCode = match[1];
+      if (!jsCode.trim()) continue;
+
+      // acorn 解析检测错误
+      let parseErr: any = null;
+      try {
+        const acorn = require("acorn");
+        acorn.parse(jsCode, {
+          ecmaVersion: 2022,
+          sourceType: "text/javascript",
+          allowReturnOutsideFunction: true,
+        });
+      } catch (e: any) {
+        parseErr = e;
+      }
+
+      if (!parseErr) continue; // 无错误，跳过
+
+      const errPos = parseErr?.pos ?? 0;
+      const errMessage = parseErr?.message || "语法错误";
+
+      // 尝试规则化修复
+      const fixed = applyRuleBasedFix(jsCode, errMessage, errPos);
+      if (fixed) {
+        const lineNum = jsCode.substring(0, errPos).split("\n").length;
+        repairs.push(`[script #${scriptIndex} 第 ${lineNum} 行] ${fixed.fix}`);
+        // 替换 script 内容
+        const fullMatch = match[0];
+        const newFull = fullMatch.replace(jsCode, fixed.code);
+        newScripts.push({ start: match.index, end: match.index + fullMatch.length, replacement: newFull });
+        modified = true;
+        break; // 每轮只修第一个错误，重新解析
+      } else {
+        // 无法规则化修复，停止整个循环（剩下的交给 B model）
+        return { code: currentHtml, repairs };
+      }
+    }
+
+    if (!modified) break; // 无可修复错误，退出
+
+    // 应用本轮修改（从后往前替换，避免偏移）
+    for (let i = newScripts.length - 1; i >= 0; i--) {
+      const s = newScripts[i];
+      currentHtml = currentHtml.substring(0, s.start) + s.replacement + currentHtml.substring(s.end);
+    }
+  }
+
+  return { code: currentHtml, repairs };
+}
+
 // Ensure server is up and responsive
 /**
  * Utility to standardize and clean chapter range values to follow a clean uniform "a-b" or "a" format. Removes "Topic", "&", "and", etc.
@@ -1232,6 +1385,136 @@ app.put("/api/projects/:id/app-code-version/:versionId/activate", projectWriteLo
   } catch (error) {
     console.error("Failed to activate app code version:", error);
     res.status(500).json({ error: "Failed to activate version" });
+  }
+});
+
+/**
+ * POST /api/projects/:id/app-code-version/:versionId/repair
+ * B model 修复端点：把原代码 + 检测错误列表传给 AI，要求返回修复后的完整 HTML。
+ *
+ * 输入 body:
+ *   - errors: string[]     检测到的错误列表（iframe 检测 + jsErrors）
+ *   - warnings: string[]   警告列表（可选）
+ *
+ * 输出:
+ *   - version: GeneratedAppCode  新创建的修复版本（model=ai-self-check）
+ *   - _meta: { htmlRepairs, jsRepairs, jsErrors, aiMeta }
+ */
+app.post("/api/projects/:id/app-code-version/:versionId/repair", async (req, res) => {
+  try {
+    const { versionId } = req.params;
+    const { errors = [], warnings = [] } = req.body as { errors?: string[]; warnings?: string[] };
+
+    // 1. 查原版本 code
+    const originalVersion = await getAppCodeVersion(versionId);
+    if (!originalVersion) {
+      return res.status(404).json({ error: "Version not found" });
+    }
+    if (!originalVersion.code || originalVersion.code.trim().length === 0) {
+      return res.status(400).json({ error: "Original code is empty" });
+    }
+
+    // 2. 构造修复 prompt
+    const repairSystemInstruction = `你是代码修复专家。下面会给你一份 HTML 代码和它运行时检测到的问题列表。
+你的任务是根据问题列表修复代码，使其能正常运行。
+
+修复规则（必须严格遵守）：
+1. 保持原有视觉效果和交互逻辑不变，只修复错误，不重构、不优化、不改变设计
+2. 针对每个错误定位到对应代码位置并修复，不要修复无关代码
+3. 如果错误是由于元素不存在，添加元素存在性检查（if (!el) return）而非报错
+4. 如果错误是由于事件绑定时机，确保用 DOMContentLoaded 包裹
+5. 输出完整 HTML（从 <!DOCTYPE html> 开始，到 </html> 结束），不要省略任何部分
+6. 只输出纯 HTML，禁止任何 markdown 代码块标记、解释文字、注释说明
+7. 必须确保所有 HTML 标签严格闭合，输出的最后一个字符必须是 </html>`;
+
+    const errorsBlock = errors.length > 0
+      ? errors.map((e, i) => `${i + 1}. ${e}`).join("\n")
+      : "（无明确错误，但代码可能存在运行时问题，请检查并修复）";
+    const warningsBlock = warnings.length > 0
+      ? "\n\n警告（参考，非致命）：\n" + warnings.map((w, i) => `${i + 1}. ${w}`).join("\n")
+      : "";
+
+    const repairPromptText = `请修复以下 HTML 代码。
+
+## 检测到的问题
+
+${errorsBlock}${warningsBlock}
+
+## 原代码
+
+\`\`\`html
+${originalVersion.code}
+\`\`\`
+
+## 要求
+
+请根据上述问题列表修复代码，返回修复后的完整 HTML。`;
+
+    // 3. 调用 AI（用 build 入口的 provider + model）
+    const { provider: repairProvider, model: repairModel } = await getAiEntryModelSetting("build");
+    console.log(`🔧 [repair-app-code] 开始修复 versionId=${versionId}，${errors.length} 个错误，provider=${repairProvider} model=${repairModel}`);
+
+    const repairAiResult = await callAIByProvider(repairProvider, repairModel, repairPromptText, repairSystemInstruction, 65000, false);
+    const htmlResult = await ensureCompleteHtml(repairProvider, repairModel, repairPromptText, repairSystemInstruction, repairAiResult.content, repairAiResult.meta);
+    let repairedCode = htmlResult.content;
+
+    // 4. 后处理链（与 generate-app-code 一致）
+    // 去除 markdown 代码块标记
+    repairedCode = repairedCode.trim();
+    repairedCode = repairedCode.replace(/^```(?:html|HTML)?\s*\n?/i, "");
+    repairedCode = repairedCode.replace(/\n?\s*```$/i, "");
+    repairedCode = repairedCode.replace(/```(?:html|HTML)?\s*\n?/gi, "");
+    repairedCode = repairedCode.trim();
+
+    // HTML 后处理
+    const postResult = postProcessHtml(repairedCode);
+    repairedCode = postResult.code;
+    if (postResult.repairs.length > 0) {
+      console.log(`🔧 [repair-app-code] HTML 后处理修复：${postResult.repairs.join("; ")}`);
+    }
+
+    // JS 规则化修复
+    const repairResult = repairJsErrors(repairedCode);
+    if (repairResult.repairs.length > 0) {
+      repairedCode = repairResult.code;
+      console.log(`🔧 [repair-app-code] JS 规则化修复 ${repairResult.repairs.length} 处`);
+    }
+
+    // 复查剩余错误
+    const remainingJsErrors = detectJsErrors(repairedCode);
+    if (remainingJsErrors.length > 0) {
+      console.warn(`⚠️ [repair-app-code] 修复后仍有 ${remainingJsErrors.length} 个 JS 语法错误`);
+    }
+
+    // 5. 存为新版本（model=ai-self-check）
+    const baseVersionName = originalVersion.versionName || "original";
+    const repairVersionName = `${baseVersionName} (ai-self-check)`;
+    const newVersion = await saveGeneratedAppCodeVersion(
+      originalVersion.projectId,
+      originalVersion.moduleId,
+      repairedCode,
+      repairVersionName,
+      "ai-self-check"
+    );
+
+    console.log(`✅ [repair-app-code] 修复完成，新版本 id=${newVersion.id}`);
+
+    // 6. 返回新版本 + 元数据
+    res.json({
+      version: newVersion,
+      _meta: {
+        model: repairModel,
+        provider: repairProvider,
+        htmlRepairs: postResult.repairs,
+        jsRepairs: repairResult.repairs,
+        jsErrors: remainingJsErrors,
+        aiMeta: htmlResult.meta,
+        originalVersionId: versionId,
+      },
+    });
+  } catch (error: any) {
+    console.error("Error repairing app code:", error);
+    res.status(500).json({ error: error.message || "Failed to repair app code" });
   }
 });
 
@@ -2059,10 +2342,21 @@ ${scriptMarkdown}`;
       console.log(`🔧 [generate-app-code] HTML 后处理修复：${postResult.repairs.join("; ")}`);
     }
 
-    // JS 语法错误检测（只检测不修复，记录到日志和 _meta）
+    // JS 规则化修复：acorn 检测 + 自动修复 5 类低级语法错误（缺分号/缺逗号/尾逗号/字符串未闭合/缺冒号）
+    // 在 detectJsErrors 之前调用，修完后剩余的错误才透传到 jsErrors
+    const repairResult = repairJsErrors(code);
+    if (repairResult.repairs.length > 0) {
+      code = repairResult.code;
+      console.log(`🔧 [generate-app-code] JS 规则化修复 ${repairResult.repairs.length} 处：`);
+      for (const fix of repairResult.repairs) {
+        console.log(`  - ${fix}`);
+      }
+    }
+
+    // JS 语法错误检测（复查：修复后剩余的无法规则化处理的错误透传给前端，交给 B model）
     const jsErrors = detectJsErrors(code);
     if (jsErrors.length > 0) {
-      console.warn(`⚠️ [generate-app-code] 检测到 ${jsErrors.length} 个 JS 语法错误：`);
+      console.warn(`⚠️ [generate-app-code] 检测到 ${jsErrors.length} 个 JS 语法错误（无法规则化修复，需 B model）：`);
       for (const err of jsErrors) {
         console.warn(`  - ${err}`);
       }
@@ -2079,6 +2373,7 @@ ${scriptMarkdown}`;
         userPrompt: promptText,
         aiMeta: htmlResult.meta,
         htmlRepairs: postResult.repairs,
+        jsRepairs: repairResult.repairs,
         jsErrors: jsErrors,
       }
     });

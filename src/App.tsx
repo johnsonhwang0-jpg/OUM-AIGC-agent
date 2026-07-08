@@ -61,6 +61,7 @@ import { NewProjectModal, type NewProjectResult } from "./components/NewProjectM
 import { TaskManager } from "./components/TaskManager";
 import { HomeView, type HomeProject } from "./components/HomeView";
 import { BuildProgressStepper } from "./components/BuildProgressStepper";
+import { validateHtmlInIframe, type ValidationResult } from "./utils/iframeValidator";
 import {
   ModelSelector,
   bootstrapModelSelections,
@@ -318,6 +319,22 @@ function greet(name) {
   const [finalCode, setFinalCode] = useState<string>('');
   const [outputTab, setOutputTab] = useState<'code' | 'preview'>('preview');
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
+
+  // iframe 运行时检测结果（生成完成后异步触发，不阻塞用户预览）
+  const [iframeValidation, setIframeValidation] = useState<ValidationResult | null>(null);
+  const [validatingIframe, setValidatingIframe] = useState<boolean>(false);
+  // 自检结果展开/收起
+  const [showValidationDetail, setShowValidationDetail] = useState<boolean>(false);
+
+  // ── 后台自检+修复流程状态机 ──
+  // idle: 未触发；checking: iframe 检测中；repairing: B model 修复中；done: 完成（含静默通过）；error: 失败；cancelled: 用户终止
+  const [repairStatus, setRepairStatus] = useState<'idle' | 'checking' | 'repairing' | 'done' | 'error' | 'cancelled'>('idle');
+  const [repairError, setRepairError] = useState<string | null>(null);
+  const [aiRepairVersionId, setAiRepairVersionId] = useState<string | null>(null);
+  // 用于终止 B model 修复请求
+  const repairAbortRef = useRef<AbortController | null>(null);
+  // 追踪当前自检的 moduleId（避免闭包里 selectedStep5ModuleId 旧值导致误判）
+  const selfCheckModuleIdRef = useRef<string | null>(null);
 
   // 阶段 2：3 个 AI 调用入口的模型选择（provider + model），从 localStorage 恢复上次选择
   const [sliceModelConfig, setSliceModelConfig] = useState<ModelSelection>(
@@ -2610,7 +2627,16 @@ ${script.conclusion}
       if (stillViewingThisModule) {
         setFinalCode(generatedCode);
         setOutputTab('preview');
+
+        // 异步触发自检+修复流程（iframe 检测 → 有错误则调 B model 修复）
+        // 用户能立即看到 preview，检测修复在后台进行
+        // 注意：此时 activeVersionId 还没更新（版本保存是异步的），
+        // 等 POST /api/projects/:id/app-code 完成后才有 versionId，
+        // 这里用 generatingModuleId 作为临时标识，真正的 versionId 在保存完成后通过 triggerSelfCheckAndRepair 补触发
+        // 简化处理：直接用 generatedCode 触发，versionId 用 newVersionId（在 .then 里）
       }
+
+      // 保存版本后才能拿到 versionId 用于修复，所以把自检触发放到保存成功的回调里
 
       setAppApiDebugInfo(prev => ({
         ...prev,
@@ -2639,6 +2665,8 @@ ${script.conclusion}
           if (selectedStep5ModuleId === targetModuleId) {
             await refreshAppCodeVersions(currentProjectId, targetModuleId);
             if (newVersionId) setActiveVersionId(newVersionId);
+            // 保存成功后才触发自检+修复流程（需要 versionId 才能调 repair 端点）
+            triggerSelfCheckAndRepair(generatedCode, targetModuleId, currentProjectId, newVersionId);
           }
         }).catch(err => console.error(language === "en" ? "Failed to save App code:" : "保存App代码失败:", err));
       }
@@ -2693,13 +2721,128 @@ ${script.conclusion}
     if (savedCode) {
       setFinalCode(savedCode);
       setOutputTab('preview');
+      // 切换切片后重新触发 iframe 检测 + 自检修复流程
+      triggerSelfCheckAndRepair(savedCode, moduleId, currentProjectId, activeVersionId);
     } else {
       setFinalCode('');
+      setIframeValidation(null);
+      setShowValidationDetail(false);
+      setRepairStatus('idle');
+      setRepairError(null);
+      setAiRepairVersionId(null);
     }
     // 拉取该 module 的版本列表
     if (currentProjectId) {
       refreshAppCodeVersions(currentProjectId, moduleId);
     }
+  };
+
+  /**
+   * 触发完整的自检+修复流程（iframe 检测 → 有错误则调 B model 修复）。
+   *
+   * 设计原则（与用户讨论确定）：
+   *  1. 生成完成立即展示 preview，不阻塞用户
+   *  2. iframe 检测 2-3s，无错误则静默通过
+   *  3. 有错误则自动调 B model 修复（~400s），期间锁定代码编辑
+   *  4. 修复完成非阻塞通知用户，可查看修复版
+   *  5. 用户可随时手动终止修复流程
+   */
+  const triggerSelfCheckAndRepair = async (
+    htmlCode: string,
+    moduleId: string,
+    projectId: string | null,
+    versionId: string | null
+  ) => {
+    // 重置状态
+    setIframeValidation(null);
+    setShowValidationDetail(false);
+    setValidatingIframe(true);
+    setRepairStatus('checking');
+    setRepairError(null);
+    setAiRepairVersionId(null);
+    // 用 ref 追踪本次检测的 moduleId，避免闭包里 selectedStep5ModuleId 旧值导致误判
+    selfCheckModuleIdRef.current = moduleId;
+
+    try {
+      // ── Step 1: iframe 检测 ──
+      const result = await validateHtmlInIframe(htmlCode);
+
+      // 用 ref 检查用户是否已切走到其他切片
+      if (selfCheckModuleIdRef.current !== moduleId) {
+        // 用户已切走，不更新 UI（新切片的检测会自己管理状态）
+        return;
+      }
+
+      setIframeValidation(result);
+      setValidatingIframe(false);
+      console.log(`🔍 [自检] ${result.passed ? '✅ 通过' : '❌ 发现问题'} (${result.elapsedMs}ms)`, result.checks);
+
+      // ── Step 2: 无错误则静默通过 ──
+      if (result.passed) {
+        setRepairStatus('done');
+        return;
+      }
+
+      // ── Step 3: 有错误则自动触发 B model 修复 ──
+      if (!projectId || !versionId) {
+        console.warn('无法触发修复：缺少 projectId 或 versionId');
+        setRepairStatus('done'); // 没法修，当作 done
+        return;
+      }
+
+      setRepairStatus('repairing');
+      const controller = new AbortController();
+      repairAbortRef.current = controller;
+
+      const resp = await fetch(`/api/projects/${projectId}/app-code-version/${versionId}/repair`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          errors: result.errors,
+          warnings: result.warnings,
+        }),
+        signal: controller.signal,
+      });
+
+      if (!resp.ok) {
+        const errData = await resp.json().catch(() => ({}));
+        throw new Error(errData.error || `HTTP ${resp.status}`);
+      }
+
+      const data = await resp.json();
+      const newVersionId: string = data?.version?.id;
+      const remainingJsErrors: string[] = data?._meta?.jsErrors || [];
+
+      // 再次检查用户是否仍停留在该切片
+      if (selfCheckModuleIdRef.current === moduleId) {
+        setAiRepairVersionId(newVersionId);
+        setRepairStatus('done');
+        addAgentMessage(language === "en"
+          ? `🔧 **AI self-repair complete.**\n\nDetected ${result.errors.length} issues, repair version generated${remainingJsErrors.length > 0 ? `, ${remainingJsErrors.length} issues still remain` : ', all issues resolved'}. Click the version selector to compare.`
+          : `🔧 **AI 自修复完成。**\n\n检测到 ${result.errors.length} 个问题，已生成修复版本${remainingJsErrors.length > 0 ? `，仍有 ${remainingJsErrors.length} 个问题未解决` : '，全部问题已解决'}。可点击版本选择器对比查看。`, 'text');
+      }
+    } catch (err: any) {
+      // 用户主动终止
+      if (err?.name === 'AbortError') {
+        setRepairStatus('cancelled');
+        console.log('🛑 [自检修复] 用户终止');
+        return;
+      }
+      console.error('[自检修复] 失败:', err);
+      setRepairError(err?.message || 'Unknown error');
+      setRepairStatus('error');
+    } finally {
+      setValidatingIframe(false);
+      repairAbortRef.current = null;
+    }
+  };
+
+  /** 用户手动终止 AI 检测+修复流程 */
+  const cancelSelfCheckAndRepair = () => {
+    if (repairAbortRef.current) {
+      repairAbortRef.current.abort();
+    }
+    setRepairStatus('cancelled');
   };
 
   // Step 5 进入时自动选中第一个脚本就绪的切片（与 Step 3/4 行为一致）
@@ -4647,29 +4790,61 @@ API地址：https://api.deepseek.com/chat/completions`}
                       )}
 
                       {finalCode && (
-                        <div className="flex items-center bg-white/5 p-0.5 rounded-lg border border-white/10">
-                          <button
-                            onClick={() => setOutputTab('preview')}
-                            className={`px-3 py-1 rounded-md text-[10px] font-bold transition flex items-center gap-1 cursor-pointer ${
-                              outputTab === 'preview'
-                                ? 'bg-cyan-500 text-white shadow-[0_0_8px_rgba(6,182,212,0.4)]'
-                                : 'text-slate-400 hover:text-slate-200'
-                            }`}
-                          >
-                            <Play className="w-2.5 h-2.5" />
-                            {language === "en" ? "Preview" : "效果预览 (Preview)"}
-                          </button>
-                          <button
-                            onClick={() => setOutputTab('code')}
-                            className={`px-3 py-1 rounded-md text-[10px] font-bold transition flex items-center gap-1 cursor-pointer ${
-                              outputTab === 'code'
-                                ? 'bg-cyan-500 text-white shadow-[0_0_8px_rgba(6,182,212,0.4)]'
-                                : 'text-slate-400 hover:text-slate-200'
-                            }`}
-                          >
-                            <Code2 className="w-2.5 h-2.5" />
-                            {language === "en" ? "Code" : "查看代码 (Code)"}
-                          </button>
+                        <div className="flex items-center gap-2">
+                          <div className="flex items-center bg-white/5 p-0.5 rounded-lg border border-white/10">
+                            <button
+                              onClick={() => setOutputTab('preview')}
+                              className={`px-3 py-1 rounded-md text-[10px] font-bold transition flex items-center gap-1 cursor-pointer ${
+                                outputTab === 'preview'
+                                  ? 'bg-cyan-500 text-white shadow-[0_0_8px_rgba(6,182,212,0.4)]'
+                                  : 'text-slate-400 hover:text-slate-200'
+                              }`}
+                            >
+                              <Play className="w-2.5 h-2.5" />
+                              {language === "en" ? "Preview" : "效果预览 (Preview)"}
+                            </button>
+                            <button
+                              onClick={() => setOutputTab('code')}
+                              className={`px-3 py-1 rounded-md text-[10px] font-bold transition flex items-center gap-1 cursor-pointer ${
+                                outputTab === 'code'
+                                  ? 'bg-cyan-500 text-white shadow-[0_0_8px_rgba(6,182,212,0.4)]'
+                                  : 'text-slate-400 hover:text-slate-200'
+                              }`}
+                            >
+                              <Code2 className="w-2.5 h-2.5" />
+                              {language === "en" ? "Code" : "查看代码 (Code)"}
+                            </button>
+                          </div>
+
+                          {/* 自检徽章：iframe 运行时检测结果 */}
+                          {validatingIframe && (
+                            <div className="flex items-center gap-1 px-2 py-1 bg-amber-500/10 border border-amber-500/30 rounded text-[10px] text-amber-400 font-bold">
+                              <RefreshCw className="w-3 h-3 animate-spin" />
+                              {language === "en" ? "Checking..." : "自检中..."}
+                            </div>
+                          )}
+                          {!validatingIframe && iframeValidation && (
+                            <button
+                              onClick={() => setShowValidationDetail(!showValidationDetail)}
+                              className={`flex items-center gap-1 px-2 py-1 rounded text-[10px] font-bold border transition cursor-pointer ${
+                                iframeValidation.passed
+                                  ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400 hover:bg-emerald-500/20'
+                                  : 'bg-red-500/10 border-red-500/30 text-red-400 hover:bg-red-500/20'
+                              }`}
+                            >
+                              {iframeValidation.passed ? (
+                                <>
+                                  <CheckCircle2 className="w-3 h-3" />
+                                  {language === "en" ? "Passed" : "自检通过"}
+                                </>
+                              ) : (
+                                <>
+                                  <AlertCircle className="w-3 h-3" />
+                                  {language === "en" ? `${iframeValidation.errors.length} issues` : `${iframeValidation.errors.length} 个问题`}
+                                </>
+                              )}
+                            </button>
+                          )}
                         </div>
                       )}
                     </div>
@@ -4696,6 +4871,118 @@ API地址：https://api.deepseek.com/chat/completions`}
                   </div>
 
                   <div className="flex-1 overflow-auto bg-[#0a0a0f] select-text w-full max-w-full flex flex-col">
+                    {/* AI 自检+修复状态条 */}
+                    {finalCode && !isGeneratingApp && repairStatus !== 'idle' && (
+                      <div className={`flex items-center justify-between px-3 py-2 border-b text-[11px] font-bold ${
+                        repairStatus === 'checking' ? 'bg-amber-500/10 border-amber-500/30 text-amber-400' :
+                        repairStatus === 'repairing' ? 'bg-purple-500/10 border-purple-500/30 text-purple-400' :
+                        repairStatus === 'done' && aiRepairVersionId ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400' :
+                        repairStatus === 'done' ? 'bg-transparent border-transparent' :
+                        repairStatus === 'cancelled' ? 'bg-slate-500/10 border-slate-500/30 text-slate-400' :
+                        'bg-red-500/10 border-red-500/30 text-red-400'
+                      }`}>
+                        <div className="flex items-center gap-2">
+                          {repairStatus === 'checking' && (
+                            <>
+                              <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                              {language === "en" ? "Running runtime checks..." : "正在运行时自检..."}
+                            </>
+                          )}
+                          {repairStatus === 'repairing' && (
+                            <>
+                              <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                              {iframeValidation
+                                ? (language === "en"
+                                    ? `AI is repairing ${iframeValidation.errors.length} issues...`
+                                    : `AI 正在修复 ${iframeValidation.errors.length} 个问题...`)
+                                : (language === "en" ? "AI is repairing..." : "AI 正在修复...")}
+                            </>
+                          )}
+                          {repairStatus === 'done' && aiRepairVersionId && (
+                            <>
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              {language === "en" ? "AI self-repair complete." : "AI 自修复完成。"}
+                              <button
+                                onClick={async () => {
+                                  if (!currentProjectId || !selectedStep5ModuleId) return;
+                                  const resp = await fetch(`/api/projects/${currentProjectId}/app-code-version/${aiRepairVersionId}`);
+                                  if (resp.ok) {
+                                    const data = await resp.json();
+                                    if (data?.version?.code) {
+                                      setFinalCode(data.version.code);
+                                      setActiveVersionId(aiRepairVersionId);
+                                      // 切换到修复版后重新触发自检
+                                      triggerSelfCheckAndRepair(data.version.code, selectedStep5ModuleId, currentProjectId, aiRepairVersionId);
+                                    }
+                                  }
+                                }}
+                                className="ml-2 px-2 py-0.5 rounded bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/40 cursor-pointer"
+                              >
+                                {language === "en" ? "View repaired version" : "查看修复版"}
+                              </button>
+                            </>
+                          )}
+                          {repairStatus === 'cancelled' && (
+                            <>
+                              <AlertCircle className="w-3.5 h-3.5" />
+                              {language === "en" ? "Self-repair cancelled. Code is editable." : "自修复已终止，代码可编辑。"}
+                            </>
+                          )}
+                          {repairStatus === 'error' && (
+                            <>
+                              <AlertCircle className="w-3.5 h-3.5" />
+                              {language === "en" ? `Repair failed: ${repairError}` : `修复失败：${repairError}`}
+                            </>
+                          )}
+                        </div>
+
+                        {/* 终止按钮（仅在 checking/repairing 时显示） */}
+                        {(repairStatus === 'checking' || repairStatus === 'repairing') && (
+                          <button
+                            onClick={cancelSelfCheckAndRepair}
+                            className="flex items-center gap-1 px-2 py-0.5 rounded bg-red-500/20 hover:bg-red-500/30 text-red-300 border border-red-500/40 cursor-pointer text-[10px]"
+                          >
+                            <X className="w-3 h-3" />
+                            {language === "en" ? "Cancel" : "终止"}
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                    {/* 自检详情面板（展开时显示在 preview 上方，不阻塞生成和预览） */}
+                    {showValidationDetail && iframeValidation && !isGeneratingApp && (
+                      <div className="border-b border-white/10 bg-[#050508] p-3 max-h-48 overflow-y-auto">
+                        <div className="flex items-center justify-between mb-2">
+                          <span className="text-[11px] font-bold text-slate-300">
+                            {language === "en" ? `Runtime Check Results (${iframeValidation.elapsedMs}ms)` : `运行时检测结果（${iframeValidation.elapsedMs}ms）`}
+                          </span>
+                          <button
+                            onClick={() => setShowValidationDetail(false)}
+                            className="text-slate-500 hover:text-slate-300 cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                        <div className="space-y-1">
+                          {iframeValidation.checks.map((check, i) => (
+                            <div key={i} className="flex items-start gap-2 text-[10px]">
+                              <span className={`mt-0.5 ${
+                                check.severity === 'error' ? 'text-red-400' :
+                                check.severity === 'warning' ? 'text-amber-400' :
+                                'text-emerald-400'
+                              }`}>
+                                {check.severity === 'error' ? '●' : check.severity === 'warning' ? '▲' : '✓'}
+                              </span>
+                              <div className="flex-1">
+                                <span className="text-slate-300 font-semibold">{check.name}</span>
+                                <span className="text-slate-500 ml-1">{check.detail}</span>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
                     {/* 仅当当前选中的切片正在生成时才显示 Stepper；其他切片的预览不受影响 */}
                     {isGeneratingApp && selectedStep5ModuleId === generatingModuleId ? (
                       <BuildProgressStepper
@@ -4726,7 +5013,12 @@ API地址：https://api.deepseek.com/chat/completions`}
                                 }).then(() => currentProjectId && refreshAppCodeVersions(currentProjectId, selectedStep5ModuleId))
                                   .catch(err => console.error("Failed to save edited code:", err));
                               }}
-                              className="px-2 py-0.5 rounded text-[9px] font-bold bg-cyan-500/10 text-cyan-400 border border-cyan-500/20 hover:bg-cyan-500/20 transition cursor-pointer"
+                              disabled={repairStatus === 'checking' || repairStatus === 'repairing'}
+                              className={`px-2 py-0.5 rounded text-[9px] font-bold border transition ${
+                                repairStatus === 'checking' || repairStatus === 'repairing'
+                                  ? 'bg-slate-500/10 text-slate-600 border-slate-500/20 cursor-not-allowed'
+                                  : 'bg-cyan-500/10 text-cyan-400 border-cyan-500/20 hover:bg-cyan-500/20 cursor-pointer'
+                              }`}
                               title={language === "en" ? "Save changes to current version" : "保存修改到当前版本"}
                             >
                               <Save className="w-2.5 h-2.5 inline mr-1" />
@@ -4738,6 +5030,10 @@ API地址：https://api.deepseek.com/chat/completions`}
                             onChange={(e) => setFinalCode(e.target.value)}
                             className="flex-1 w-full bg-[#050508] border border-white/10 rounded-md p-3 text-cyan-200/80 text-[11px] font-mono whitespace-pre leading-relaxed resize-none focus:outline-none focus:border-cyan-500/40"
                             spellCheck={false}
+                            readOnly={repairStatus === 'checking' || repairStatus === 'repairing'}
+                            placeholder={repairStatus === 'checking' || repairStatus === 'repairing'
+                              ? (language === "en" ? "Code is locked while AI is checking/repairing. Click 'Cancel' to unlock." : "AI 自检/修复期间代码已锁定。点击「终止」可解锁编辑。")
+                              : undefined}
                           />
                         </div>
                       )

@@ -12,7 +12,7 @@
 // 由 vite.config.ts 的 define 注入；tsc --noEmit 时声明可见
 declare const __BUILD_TIME__: string | undefined;
 
-export const APP_VERSION = "1.4.0";
+export const APP_VERSION = "1.4.1";
 // 构建时自动注入；兜底用于非 Vite 环境（如纯 tsc）
 export const VERSION_UPDATED_AT =
   typeof __BUILD_TIME__ !== "undefined"
@@ -46,6 +46,22 @@ export interface VersionEntry {
  * 版本历史（最新在前）
  */
 export const VERSION_HISTORY: VersionEntry[] = [
+  {
+    version: "1.4.1",
+    updatedAt: "",
+    gitCommit: "",
+    note: "",
+    changes: [
+      "Build App 自检自修复能力落地（#11-#15 全部实现）：A model 生成完成后立即展示 preview，后台并行跑 iframe 运行时检测，发现错误自动调 B model 修复端点生成 ai-self-check 新版本，非阻塞通知用户，修复期间锁定代码编辑，用户可手动终止流程。",
+      "#12 acorn 规则化修复增强：新增 applyRuleBasedFix 处理 5 类 JS 语法错误（缺分号/缺逗号/尾逗号/字符串未闭合/缺冒号），repairJsErrors 最多 5 轮修复循环，每轮修第一个错误后重新解析，修复记录透传到 _meta.jsRepairs，generate-app-code 端点 postProcessHtml → repairJsErrors → detectJsErrors 顺序调用。",
+      "#13 iframe 运行时检测：新增 src/utils/iframeValidator.ts，在隐藏 iframe 中加载 HTML，5 类检测（JS 运行时错误 window.onerror / Promise 未捕获 unhandledrejection / DOM 元素存在性 / 渲染检查 body.scrollHeight / 轻量交互点击首个 button），sandbox=allow-scripts allow-same-origin，5s 超时兜底，独立隐藏 iframe 不影响用户已看到的 preview。",
+      "#14 B model 修复端点：新增 POST /api/projects/:id/app-code-version/:versionId/repair，传原代码+错误列表给 AI，7 条修复规则 system instruction，复用完整后处理链（postProcessHtml + repairJsErrors + detectJsErrors），存为新版本 model=ai-self-check，超时 ≥ 600000ms。",
+      "#15 后台非阻塞流程 UI + 锁定编辑：App.tsx 新增 triggerSelfCheckAndRepair 统一入口（iframe 检测 → 有 errors 自动调 B model → 非阻塞通知），repairStatus 状态机（idle/checking/repairing/done/cancelled/error），自检徽章 UI（amber 自检中/emerald 通过/red N 个问题）+ 可展开详情面板 + 顶部状态条（5 种状态+终止按钮+查看修复版按钮），修复期间 textarea readOnly + 保存按钮 disabled，新增版本对比入口。",
+      "修复 iframe 检测永远卡在 'Running runtime checks...' 的 3 个 bug：①闭包旧值——triggerSelfCheckAndRepair 用闭包里的 selectedStep5ModuleId 判断 stillViewing 但 setState 异步值是旧的导致提前 return 且 repairStatus 没重置，改用 selfCheckModuleIdRef；②sandbox 限制——缺 allow-same-origin 导致 contentDocument 访问抛 SecurityError 检测逻辑全失效，补 allow-same-origin；③双重 load 监听——iframe.onload 和 addEventListener('load') 两个监听器逻辑混乱，合并为单个 onload handler 并在检测前先绑定 onerror + unhandledrejection。",
+      "todo.md 更新：#2 #11-#15 标记已实施(v1.4.0)，#3（Debug Drawer 验证按钮）标记不再实施——被 #12 acorn 自动修复 + #13 iframe 自动检测的自动流程覆盖，手动按钮失去意义。",
+      "新增 prompt_optimization.md：Prompt 优化设计文档，按 Script 和 Build App 两环节分开记录，每部分含整体愿景+优化点列表+独立优先级表，Script 6 节结构化输出方案（教学切片理解/整体流程/核心互动机制/交互流程与分镜/反馈与评估系统/UI-UX 方向建议），Build App 5 项约束（单场景一屏/状态管理/事件绑定/完成态/UI 描述模板 TBD），含 UI 偏好选择器设计和讨论记录。",
+    ],
+  },
   {
     version: "1.4.0",
     updatedAt: "2026-07-06 23:36:43 +0800",
