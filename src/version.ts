@@ -48,9 +48,9 @@ export interface VersionEntry {
 export const VERSION_HISTORY: VersionEntry[] = [
   {
     version: "1.5.0",
-    updatedAt: "",
-    gitCommit: "",
-    note: "",
+    updatedAt: "2026-07-10 15:11:25 +0800",
+    gitCommit: "080355f",
+    note: "feat: build app visual optimization phase – exec mode selector, prompt version activation fix, language constraint hardening",
     changes: [
       "版本号进入 1.5.x：1.4.x 完成 AI 自检自修复能力建设，1.5.x 进入 Build App 视觉效果优化阶段，目标是提升生成 HTML 的视觉表现力和交互质量。",
       "ApiDebugDrawer 新增执行模式选择器（仅 Build App API 模式）：Calling Model 下方增加「单轮执行 / Agent 执行」切换按钮，Agent 模式标注开发中（分阶段生成：设计规划 → 骨架 → 视觉增强），本轮只加入口不接逻辑，为后续 agent 多阶段生成做 UI 准备。",
