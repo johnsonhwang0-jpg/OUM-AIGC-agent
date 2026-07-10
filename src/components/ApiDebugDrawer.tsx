@@ -94,6 +94,8 @@ const ApiDebugDrawer: React.FC<ApiDebugDrawerProps> = ({
   const [expandedField, setExpandedField] = useState<"system" | "user" | null>(null);
   const userPromptTextareaRef = useRef<HTMLTextAreaElement>(null);
   const userPromptHighlightRef = useRef<HTMLDivElement>(null);
+  // 执行模式：单轮执行 / agent 执行（仅 Build App，本轮只加入口）
+  const [execMode, setExecMode] = useState<"single" | "agent">("single");
 
   // 同步内联用户指令 textarea 滚动到高亮层
   const syncInlineScroll = () => {
@@ -207,8 +209,30 @@ const ApiDebugDrawer: React.FC<ApiDebugDrawerProps> = ({
     setVersionListLoading(false);
   };
 
-  // 选择某个历史版本填充到编辑框（不自动保存，用户可继续修改）
-  const handleSelectVersion = (tpl: any) => {
+  // 直接激活选中版本（PUT isActive=true，后端自动互斥 deactivate 其他）
+  const handleActivateVersion = async (tpl: any) => {
+    try {
+      await fetch(`/api/prompt-templates/${tpl.id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: tpl.name,
+          systemPrompt: tpl.systemPrompt,
+          userPromptTemplate: tpl.userPromptTemplate,
+          note: tpl.note,
+          isActive: true,
+        }),
+      });
+      setSavedPrompt({ systemPrompt: tpl.systemPrompt || "", userPrompt: tpl.userPromptTemplate || "", note: tpl.note || "" });
+      setEditing(false);
+      setVersionListOpen(false);
+    } catch (e) {
+      console.error("Failed to activate version:", e);
+    }
+  };
+
+  // 载入到编辑框（基于历史版本修改后另存为新版本）
+  const handleLoadVersionToEditor = (tpl: any) => {
     setEditSystemPrompt(tpl.systemPrompt || "");
     setEditUserPrompt(tpl.userPromptTemplate || "");
     setVersionListOpen(false);
@@ -447,6 +471,34 @@ const ApiDebugDrawer: React.FC<ApiDebugDrawerProps> = ({
             </div>
           )}
 
+          {/* Execution Mode - 仅 Build App API 模式 */}
+          {!isCodex && callSite === "build" && (
+            <div className="space-y-2">
+              <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">{language === "en" ? "Execution Mode" : "执行模式"}</label>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  onClick={() => setExecMode("single")}
+                  className={`px-3 py-2 rounded-lg text-[11px] font-semibold border transition cursor-pointer flex items-center justify-center gap-1.5 ${execMode === "single" ? "bg-cyan-500/15 border-cyan-500/40 text-cyan-300" : "bg-[#050508] border-white/10 text-slate-400 hover:border-white/20"}`}
+                >
+                  <Play className="w-3 h-3" />
+                  {language === "en" ? "Single Pass" : "单轮执行"}
+                </button>
+                <button
+                  onClick={() => setExecMode("agent")}
+                  className={`px-3 py-2 rounded-lg text-[11px] font-semibold border transition cursor-pointer flex items-center justify-center gap-1.5 ${execMode === "agent" ? "bg-purple-500/15 border-purple-500/40 text-purple-300" : "bg-[#050508] border-white/10 text-slate-400 hover:border-white/20"}`}
+                >
+                  <Bot className="w-3 h-3" />
+                  {language === "en" ? "Agent (Soon)" : "Agent 执行（开发中）"}
+                </button>
+              </div>
+              {execMode === "agent" && (
+                <p className="text-[9px] text-purple-400/60 italic">
+                  {language === "en" ? "Agent mode: multi-stage generation (design spec → skeleton → polish). Coming soon." : "Agent 模式：分阶段生成（设计规划 → 骨架 → 视觉增强），开发中。"}
+                </p>
+              )}
+            </div>
+          )}
+
           {/* Codex Run ID - 仅 Codex 模式 */}
           {isCodex && codexDebug?.runId && (
             <div className="space-y-2">
@@ -547,7 +599,7 @@ const ApiDebugDrawer: React.FC<ApiDebugDrawerProps> = ({
               {editing && versionListOpen && (
                 <div className="space-y-1.5">
                   <label className="text-[9px] font-bold text-slate-600 uppercase tracking-wider">
-                    {language === "en" ? "Saved Versions · click to load into editor" : "已保存版本 · 点击载入到编辑框"}
+                    {language === "en" ? "Saved Versions · click to activate" : "已保存版本 · 点击激活使用"}
                   </label>
                   <div className="bg-[#050508] border border-white/10 rounded-lg max-h-48 overflow-y-auto">
                     {versionList.length === 0 ? (
@@ -556,26 +608,38 @@ const ApiDebugDrawer: React.FC<ApiDebugDrawerProps> = ({
                       </div>
                     ) : (
                       versionList.map((tpl, i) => (
-                        <button
+                        <div
                           key={tpl.id || i}
-                          onClick={() => handleSelectVersion(tpl)}
-                          className="w-full px-3 py-2 flex items-center justify-between gap-2 text-left hover:bg-white/5 transition cursor-pointer border-b border-white/5 last:border-b-0"
+                          className="px-3 py-2 flex items-center justify-between gap-2 border-b border-white/5 last:border-b-0"
                         >
-                          <div className="flex items-center gap-2 min-w-0 flex-1">
+                          <button
+                            onClick={() => handleActivateVersion(tpl)}
+                            className="flex items-center gap-2 min-w-0 flex-1 text-left hover:bg-white/5 transition cursor-pointer rounded px-1 py-0.5"
+                            title={language === "en" ? "Click to activate this version" : "点击直接激活此版本"}
+                          >
                             {tpl.isActive && (
                               <span className="px-1 py-0.5 rounded bg-emerald-500/15 text-emerald-400 text-[9px] font-bold shrink-0">ACTIVE</span>
                             )}
                             <span className="text-[11px] text-slate-300 truncate">{tpl.name || `v${i + 1}`}</span>
+                          </button>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              onClick={() => handleLoadVersionToEditor(tpl)}
+                              className="text-slate-500 hover:text-purple-400 transition cursor-pointer p-0.5"
+                              title={language === "en" ? "Load into editor (save as new version)" : "载入到编辑框（另存为新版本）"}
+                            >
+                              <Edit3 className="w-3 h-3" />
+                            </button>
+                            <span className="text-[9px] text-slate-600">
+                              {tpl.updatedAt ? new Date(tpl.updatedAt).toLocaleString(language === "en" ? "en-US" : "zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }) : ""}
+                            </span>
                           </div>
-                          <span className="text-[9px] text-slate-600 shrink-0">
-                            {tpl.updatedAt ? new Date(tpl.updatedAt).toLocaleString(language === "en" ? "en-US" : "zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }) : ""}
-                          </span>
-                        </button>
+                        </div>
                       ))
                     )}
                   </div>
                   <p className="text-[9px] text-slate-600 italic">
-                    {language === "en" ? "Loading a version fills the editor; you can still edit before saving." : "载入版本会填充编辑框，保存前仍可修改。"}
+                    {language === "en" ? "Click a version to activate it directly. Click ✏ to load into editor for modification." : "点击版本名 = 直接激活使用；点 ✏ = 载入到编辑框修改后另存为新版本。"}
                   </p>
                 </div>
               )}

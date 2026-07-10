@@ -8,7 +8,7 @@ import { installStdioErrorHandlers } from "./stdio-guard.js";
 import { extractCompleteJsonContent, streamChatCompletion } from "./ai-stream.js";
 import { applyPromptTemplate } from "./prompt-template.js";
 import { buildCodexRunRequestBody, normalizeCodexConfig, type CodexReasoningEffort } from "./codex-api.js";
-import { appendGenerationContext } from "./generation-context.js";
+import { appendGenerationContext, appendLanguageHintToUserPrompt } from "./generation-context.js";
 import { isAiEntryCallSite } from "./ai-entry-model-settings.js";
 import { formatProjectSummaryForLog } from "./logging.js";
 import * as cheerio from "cheerio";
@@ -100,6 +100,18 @@ async function withGlobalGenerationContext(
     outputLanguage: settings.outputLanguage,
     audienceDesc: settings.audienceDesc,
   }, options);
+}
+
+/**
+ * 在 user prompt 末尾追加语言约束 hint（双重注入）。
+ * 与 withGlobalGenerationContext（system prompt 末尾）配合，形成 system + user 双重语言约束。
+ */
+async function withUserPromptLanguageHint(baseUserPrompt: string): Promise<string> {
+  const settings = await getGlobalGenerationSettings();
+  return appendLanguageHintToUserPrompt(baseUserPrompt, {
+    outputLanguage: settings.outputLanguage,
+    audienceDesc: settings.audienceDesc,
+  });
 }
 const PORT = process.env.PORT ? parseInt(process.env.PORT) : 8080;
 
@@ -1772,6 +1784,7 @@ designRationale 	 描述2-3个综合应用场景，说明完整的问题场景
     } else {
       finalPromptMessage = promptMessage;
     }
+    finalPromptMessage = await withUserPromptLanguageHint(finalPromptMessage);
 
     // DEBUG: Print the actual prompt message being sent to AI
     console.log("\n📝 ========== PROMPT MESSAGE SENT TO AI ==========");
@@ -2259,6 +2272,7 @@ ${(extractedContent || "General academic curriculum rules relative to " + chapte
     } else {
       finalPromptText = promptText;
     }
+    finalPromptText = await withUserPromptLanguageHint(finalPromptText);
 
     let outputText: string;
 
@@ -2316,14 +2330,15 @@ ${scriptMarkdown}`;
           chapterTitle: chapterTitle || ""
         })
       : defaultPromptText;
+    const finalPromptText = await withUserPromptLanguageHint(promptText);
 
     // API 模式：按 DB 配置的 provider + model 调用
     // Codex 模式已迁移到独立的 /api/codex-build/* 异步轮询架构
     console.log(`🔄 [generate-app-code] provider=${appProvider} model=${appModel}`);
-    const appAiResult = await callAIByProvider(appProvider, appModel, promptText, systemInstruction, 65000, false);
+    const appAiResult = await callAIByProvider(appProvider, appModel, finalPromptText, systemInstruction, 65000, false);
     // HTML 完整性保障：callAIByProvider 已做 token 级续写，但仍可能漏 </html>，
     // 这里检测结构完整性，不完整则继续续写直到产出完整 HTML
-    const htmlResult = await ensureCompleteHtml(appProvider, appModel, promptText, systemInstruction, appAiResult.content, appAiResult.meta);
+    const htmlResult = await ensureCompleteHtml(appProvider, appModel, finalPromptText, systemInstruction, appAiResult.content, appAiResult.meta);
     const outputText = htmlResult.content;
 
     // Strip markdown code fences and any explanatory text before/after code
@@ -2439,13 +2454,14 @@ DELIVERABLE: Write the complete HTML game to output/index.html. Do not output HT
           chapterTitle: chapterTitle || "",
         })
       : defaultPromptText;
+    const finalPromptText = await withUserPromptLanguageHint(promptText);
 
-    const { runId, sandbox, timeoutSeconds, model, reasoningEffort, fastMode } = await startCodexRun(promptText, systemInstruction);
+    const { runId, sandbox, timeoutSeconds, model, reasoningEffort, fastMode } = await startCodexRun(finalPromptText, systemInstruction);
     res.json({
       runId, sandbox, timeoutSeconds, model, reasoningEffort, fastMode, status: "queued",
       // 返回实际使用的 prompt 摘要供前端 Debug 面板显示
       systemPromptUsed: systemInstruction,
-      promptTextUsed: promptText,
+      promptTextUsed: finalPromptText,
     });
   } catch (error: any) {
     console.error("Error starting codex build:", error);

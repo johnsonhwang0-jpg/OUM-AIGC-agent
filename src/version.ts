@@ -12,7 +12,7 @@
 // 由 vite.config.ts 的 define 注入；tsc --noEmit 时声明可见
 declare const __BUILD_TIME__: string | undefined;
 
-export const APP_VERSION = "1.4.1";
+export const APP_VERSION = "1.5.0";
 // 构建时自动注入；兜底用于非 Vite 环境（如纯 tsc）
 export const VERSION_UPDATED_AT =
   typeof __BUILD_TIME__ !== "undefined"
@@ -46,6 +46,19 @@ export interface VersionEntry {
  * 版本历史（最新在前）
  */
 export const VERSION_HISTORY: VersionEntry[] = [
+  {
+    version: "1.5.0",
+    updatedAt: "",
+    gitCommit: "",
+    note: "",
+    changes: [
+      "版本号进入 1.5.x：1.4.x 完成 AI 自检自修复能力建设，1.5.x 进入 Build App 视觉效果优化阶段，目标是提升生成 HTML 的视觉表现力和交互质量。",
+      "ApiDebugDrawer 新增执行模式选择器（仅 Build App API 模式）：Calling Model 下方增加「单轮执行 / Agent 执行」切换按钮，Agent 模式标注开发中（分阶段生成：设计规划 → 骨架 → 视觉增强），本轮只加入口不接逻辑，为后续 agent 多阶段生成做 UI 准备。",
+      "修复 Prompt 版本选择 bug：原 handleSelectVersion 只载入编辑框，handleSave 每次创建新模板，导致选择历史版本实际是复制成新版本而非激活原版本。拆分为 handleActivateVersion（PUT isActive=true 直接激活，后端自动互斥 deactivate）+ handleLoadVersionToEditor（载入编辑框另存为新版本），版本列表 UI 同步更新——点击版本名 = 直接激活使用，点 ✏ = 载入到编辑框修改后另存。",
+      "语言约束强化（P0）：generation-context.ts 的 buildGenerationContextBlock 从一句话「面向使用者的内容」改为列出 5 个具体类别（UI 文案/提示语/对话内容/HTML 标签内文本/代码注释），zh-CN/zh-TW/en 三种语言各自对应措辞；新增 buildUserPromptLanguageHint + appendLanguageHintToUserPrompt，在 user prompt 末尾追加一句话强制约束，server.ts 4 个调用点（smart-split/script-gen/app-code/codex-build）双重注入 system 末尾详细列表 + user 末尾一句话，堵住 Build App 的代码语言错觉漏洞。",
+      "历史数据补全：73 条 generated_app_code 记录（versionName='' 或 model=''）UPDATE 为「历史版本」/「unknown」，v1.3.15 之前覆盖式写入导致的空字段，前端不再显示「unknown · unknown」。",
+    ],
+  },
   {
     version: "1.4.1",
     updatedAt: "2026-07-08 11:41:01 +0800",
