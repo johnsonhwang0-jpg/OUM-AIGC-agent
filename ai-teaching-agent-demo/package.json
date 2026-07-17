@@ -1,0 +1,9 @@
+{
+  "name": "ai-teaching-agent-demo",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/state.test.js",
+    "serve": "python3 -m http.server 8788"
+  }
+}
