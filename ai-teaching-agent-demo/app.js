@@ -1,14 +1,24 @@
 import {
+  acceptReviewRevision,
   advanceExecution,
-  applyRevision,
+  approveReviewBlock,
   artifactTypes,
   confirmBriefing,
+  confirmOutputs,
+  confirmScope,
+  confirmTaskMatrix,
   createInitialState,
   editBriefing,
   enterWorkspace,
+  getResultGroups,
+  getReviewSummary,
+  rejectReviewRevision,
+  requestReviewRevision,
   reviseContent,
   selectContent,
-  selectArtifact,
+  selectResultGroup,
+  selectReviewBlock,
+  selectWorkItem,
   setWorkspaceSection,
   startExecution,
   submitBriefing,
@@ -100,6 +110,7 @@ function icon(name, size = 18) {
     download: '<path d="M12 3v12m0 0 5-5m-5 5-5-5"/><path d="M4 19v2h16v-2"/>',
     play: '<path d="m8 5 11 7-11 7z"/>',
     more: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
+    close: '<path d="M6 6l12 12M18 6 6 18"/>',
     chart: '<path d="M4 20V10M10 20V4M16 20v-7M22 20V7"/><path d="M2 20h22"/>',
   };
 
@@ -201,7 +212,11 @@ function renderHome() {
 function workspaceRail() {
   const collapsed = state.workspace.sidebarCollapsed;
   const activeSection = state.workspace.activeSection;
-  const artifactTitle = state.task.artifactId ? artifactTypes[state.task.artifactId].title : 'New teaching task';
+  const scopeCount = state.task.selectedScopeIds?.length || 0;
+  const artifactTitle = scopeCount ? `${scopeCount} lesson unit${scopeCount > 1 ? 's' : ''}` : 'New teaching task';
+  const completed = state.subtasks.filter((task) => task.status === 'complete').length;
+  const running = state.subtasks.filter((task) => task.status === 'running').length;
+  const briefConfirmed = !['briefing', 'brief-review'].includes(state.task.status) && Boolean(state.task.brief);
   return `
     <aside class="workspace-rail ${collapsed ? 'collapsed' : ''}">
       <div class="workspace-rail-top">
@@ -215,9 +230,10 @@ function workspaceRail() {
         <small>${state.task.status === 'ready' ? 'Ready to review' : 'Agent workspace'}</small>
       </div>
       <nav class="workspace-nav" aria-label="Workspace navigation">
-        <button class="${activeSection === 'plan' ? 'active' : ''}" data-section="plan" aria-label="Plan">${icon('spark')}<span>Plan</span><em>${state.subtasks.filter((task) => task.status === 'complete').length}/${state.subtasks.length || 6}</em></button>
-        <button class="${activeSection === 'subtasks' ? 'active' : ''}" data-section="subtasks" aria-label="Subtasks">${icon('clock')}<span>Subtasks</span></button>
-        <button class="${activeSection === 'result' ? 'active' : ''}" data-section="result" aria-label="Result">${icon('gallery')}<span>Result</span>${state.contentItems.length ? `<i>${state.contentItems.length}</i>` : ''}</button>
+        <button class="${activeSection === 'brief' ? 'active' : ''}" data-section="brief" aria-label="Task brief">${icon('file')}<span>Brief</span>${state.task.brief ? `<em>${briefConfirmed ? '✓' : 'Review'}</em>` : '<em>—</em>'}</button>
+        <button class="${activeSection === 'scope' ? 'active' : ''}" data-section="scope" aria-label="Scope" ${briefConfirmed ? '' : 'disabled'}>${icon('library')}<span>Scope</span><em>${scopeCount || '—'}</em></button>
+        <button class="${activeSection === 'results' ? 'active' : ''}" data-section="results" aria-label="Results" ${briefConfirmed ? '' : 'disabled'}>${icon('gallery')}<span>Results</span>${state.subtasks.length ? `<i>${completed}/${state.subtasks.length}</i>` : ''}</button>
+        <button class="${activeSection === 'run' ? 'active' : ''}" data-section="run" aria-label="Run" ${briefConfirmed ? '' : 'disabled'}>${icon('clock')}<span>Run</span>${running ? `<i>${running}</i>` : ''}</button>
         <button class="${activeSection === 'data' ? 'active' : ''}" data-section="data" aria-label="Data, 28 of 32 responses">${icon('chart')}<span>Data</span><em>28/32</em><b class="data-dot" aria-hidden="true"></b></button>
         <button class="${activeSection === 'versions' ? 'active' : ''}" data-section="versions" aria-label="Versions">${icon('history')}<span>Versions</span>${state.contentItems.some((item) => item.version > 1) ? '<i>New</i>' : ''}</button>
       </nav>
@@ -228,9 +244,9 @@ function workspaceRail() {
 function artifactChoiceMarkup() {
   return `<div class="artifact-choice-grid">
     ${Object.entries(artifactTypes).map(([id, item]) => `
-      <button class="artifact-choice" data-artifact="${id}">
+      <button class="artifact-choice ${item.recommended ? 'recommended' : ''}" data-artifact="${id}">
         <span class="choice-icon">${icon(item.icon)}</span>
-        <strong>${escapeHtml(item.title)}</strong>
+        <strong>${escapeHtml(item.title)}${item.recommended ? '<em>Recommended</em>' : ''}</strong>
         <small>${escapeHtml(item.description)}</small>
       </button>`).join('')}
   </div>`;
@@ -274,7 +290,7 @@ function briefingCardMarkup() {
   </form>`;
 }
 
-function briefSummaryMarkup() {
+function briefSummaryMarkup({ interactive = true, statusLabel = interactive ? 'Ready for confirmation' : 'Confirmed' } = {}) {
   const brief = state.task.brief;
   if (!brief) return '';
   const rows = [
@@ -286,24 +302,112 @@ function briefSummaryMarkup() {
     ['Outcome', brief.desiredOutcome],
   ];
   return `<div class="brief-summary">
-    <div class="brief-summary-top"><span>Task brief</span><strong>Ready for confirmation</strong></div>
+    <div class="brief-summary-top"><span>Task brief</span><strong>${escapeHtml(statusLabel)}</strong></div>
     <dl>${rows.map(([label, value]) => `<div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd></div>`).join('')}</dl>
-    <div class="brief-summary-actions"><button id="edit-brief" type="button">Edit details</button><button class="primary-action" id="confirm-brief" type="button">Confirm & choose output ${icon('chevron', 15)}</button></div>
+    ${interactive ? `<div class="brief-summary-actions"><button id="edit-brief" type="button">Edit details</button><button class="primary-action" id="confirm-brief" type="button">Confirm & analyze scope ${icon('chevron', 15)}</button></div>` : `<div class="brief-confirmed-note">${icon('check', 15)} This brief is the shared context for every result in this task.</div>`}
+  </div>`;
+}
+
+function scopeChoiceMarkup() {
+  return `<form id="scope-form" class="conversation-decision scope-list">
+    <div class="decision-heading"><span>${icon('library', 16)}</span><div><strong>Choose the lesson scope</strong><small>The Agent found ${state.scopeSuggestions.length} lesson-sized units. Keep only what this task should cover.</small></div></div>
+    ${state.scopeSuggestions.map((scope, index) => `<label class="scope-card">
+      <input type="checkbox" name="scope" value="${scope.id}" checked />
+      <span class="scope-number">${String(index + 1).padStart(2, '0')}</span>
+      <span class="scope-copy"><strong>${escapeHtml(scope.title)}</strong><small>${escapeHtml(scope.source)} · ${scope.concepts} concepts · ${escapeHtml(scope.duration)}</small><em>${escapeHtml(scope.rationale)}</em></span>
+      <span class="scope-edit">Edit</span>
+    </label>`).join('')}
+    <div class="scope-actions"><button type="button" data-demo-action="Lesson split added">+ Split lesson</button><button class="primary-action" type="submit">Confirm scope ${icon('chevron', 15)}</button></div>
+  </form>`;
+}
+
+function outputChoiceMarkup() {
+  const scopeCount = state.task.selectedScopeIds.length;
+  return `<form id="output-form" class="conversation-decision output-decision">
+    <div class="decision-heading"><span>${icon('spark', 16)}</span><div><strong>Choose the results you need</strong><small>Applied to ${scopeCount} confirmed lesson unit${scopeCount > 1 ? 's' : ''}. Nothing is selected automatically.</small></div></div>
+    <div class="output-selection-grid">
+      ${Object.entries(artifactTypes).map(([id, output]) => `<label class="output-select-card">
+        <input type="checkbox" name="output" value="${id}" />
+        <span class="choice-icon">${icon(output.icon)}</span>
+        <span><strong>${escapeHtml(output.title)}</strong><small>${escapeHtml(output.description)}</small></span>
+        <i>${icon('check', 13)}</i>
+      </label>`).join('')}
+    </div>
+    <div class="output-actions"><button type="button" data-demo-action="Per-lesson overrides opened">Adjust per lesson</button><button class="primary-action" type="submit">Review task matrix ${icon('chevron', 15)}</button></div>
+  </form>`;
+}
+
+function matrixChoiceMarkup() {
+  const groups = getResultGroups(state);
+  return `<div class="conversation-decision matrix-decision">
+    <div class="decision-heading"><span>${icon('check', 16)}</span><div><strong>Confirm the complete task</strong><small>${groups.length} lesson groups · ${state.subtasks.length} results</small></div></div>
+    <div class="matrix-groups">
+      ${groups.map((group) => `<section class="matrix-group"><header><strong>${escapeHtml(group.title)}</strong><span>${group.tasks.length} results</span></header><div>${group.tasks.map((task) => `<span>${icon(artifactTypes[task.outputId].icon, 14)}${escapeHtml(task.outputTitle)}</span>`).join('')}</div></section>`).join('')}
+    </div>
+    <div class="matrix-footer"><span>${icon('check', 15)} Only this confirmed matrix will run.</span><button class="primary-action" id="confirm-matrix" type="button">Confirm & start ${icon('chevron', 15)}</button></div>
+  </div>`;
+}
+
+const reviewLevelMeta = {
+  'must-review': { label: 'Must review', tone: 'danger' },
+  recommended: { label: 'Recommended', tone: 'warning' },
+  'auto-passed': { label: 'Checks passed', tone: 'checked' },
+  'teacher-approved': { label: 'Teacher approved', tone: 'approved' },
+};
+
+const provenanceMeta = {
+  'textbook-transform': { label: 'Textbook-based', icon: 'file' },
+  authority: { label: 'Authoritative source', icon: 'check' },
+  'ai-design': { label: 'AI teaching design', icon: 'spark' },
+};
+
+function findReviewBlock(blockId) {
+  for (const item of state.contentItems) {
+    const block = (item.reviewBlocks || []).find((candidate) => candidate.id === blockId);
+    if (block) return { item, block };
+  }
+  return null;
+}
+
+function reviewFeedbackMarkup(blockId) {
+  const match = findReviewBlock(blockId);
+  if (!match) return '';
+  const source = provenanceMeta[match.block.provenance.type] || provenanceMeta['ai-design'];
+  return `<div class="review-feedback-card">
+    <div class="review-feedback-target"><span>${icon(source.icon, 15)}</span><div><small>${escapeHtml(source.label)}</small><strong>${escapeHtml(match.block.title)}</strong></div></div>
+    <div class="review-feedback-actions">
+      <button data-review-feedback="approve" data-review-block-id="${match.block.id}">${icon('check', 14)} Looks correct</button>
+      <button data-review-feedback="simplify" data-review-block-id="${match.block.id}">Simplify language</button>
+      <button data-review-feedback="source" data-review-block-id="${match.block.id}">Fix the source</button>
+      <button data-review-feedback="difficulty" data-review-block-id="${match.block.id}">Reduce difficulty</button>
+    </div>
+  </div>`;
+}
+
+function revisionProposalMarkup() {
+  const proposal = state.revisionProposal;
+  if (!proposal) return '';
+  return `<div class="revision-proposal-card">
+    <div class="revision-diff-row before"><span>Before</span><p>${escapeHtml(proposal.before)}</p></div>
+    <div class="revision-diff-row after"><span>Proposed</span><p>${escapeHtml(proposal.after)}</p></div>
+    <div class="revision-impact">${icon('check', 14)} ${escapeHtml(proposal.impact)}</div>
+    <div class="revision-proposal-actions"><button id="reject-review-revision" type="button">Keep original</button><button class="primary-action" id="accept-review-revision" type="button">Accept, recheck & lock ${icon('chevron', 14)}</button></div>
   </div>`;
 }
 
 function messageMarkup(message) {
   const attachment = message.attachment ? `<div class="message-attachment">${icon('file')}<span><strong>${escapeHtml(message.attachment)}</strong><small>Source material · Demo file</small></span></div>` : '';
   let extra = '';
-  if (message.kind === 'briefing-card' && state.task.status === 'briefing' && message === state.messages.at(-1)) extra = briefingCardMarkup();
-  if (message.kind === 'brief-summary' && state.task.status === 'brief-review' && message === state.messages.at(-1)) extra = briefSummaryMarkup();
-  if (message.kind === 'artifact-choice' && state.task.status === 'clarifying') extra = artifactChoiceMarkup();
-  if (message.kind === 'plan' && state.task.status === 'planned') extra = planMarkup();
-  if (message.kind === 'ready' && state.task.status === 'ready' && !state.artifact?.revised) {
-    extra = `<button class="suggestion-action" id="apply-revision">Make it more visual and concise ${icon('spark', 16)}</button>`;
-  }
+  const isLatest = message === state.messages.at(-1);
+  if (message.kind === 'briefing-card' && state.task.status === 'briefing' && isLatest) extra = briefingCardMarkup();
+  if (message.kind === 'brief-summary' && state.task.status === 'brief-review' && isLatest) extra = briefSummaryMarkup();
+  if (message.kind === 'scope-review' && state.task.status === 'scope-review' && isLatest) extra = scopeChoiceMarkup();
+  if (message.kind === 'output-selection' && state.task.status === 'output-selection' && isLatest) extra = outputChoiceMarkup();
+  if (message.kind === 'matrix-review' && state.task.status === 'matrix-review' && isLatest) extra = matrixChoiceMarkup();
+  if (message.kind === 'review-feedback' && isLatest) extra = reviewFeedbackMarkup(message.blockId);
+  if (message.kind === 'revision-proposal' && isLatest) extra = revisionProposalMarkup();
   if (message.kind === 'content-ready' && message.contentId) {
-    extra = `<button class="message-content-link" data-open-content="${escapeHtml(message.contentId)}">Open content ${icon('chevron', 14)}</button>`;
+    extra = `<button class="message-content-link" data-open-content="${escapeHtml(message.contentId)}">Open result ${icon('chevron', 14)}</button>`;
   }
 
   return `<div class="message ${message.role} ${message.compact ? 'compact' : ''}">
@@ -313,11 +417,16 @@ function messageMarkup(message) {
 }
 
 function agentThread() {
-  const composerDisabled = ['briefing', 'brief-review', 'running'].includes(state.task.status);
+  const composerDisabled = ['briefing', 'brief-review', 'scope-review', 'output-selection', 'matrix-review', 'planned', 'running'].includes(state.task.status);
+  const composerPlaceholder = state.task.status === 'running'
+    ? 'Agent is executing the approved plan…'
+    : composerDisabled
+      ? 'Complete the choice above to continue…'
+      : 'Ask the agent to change or explain anything…';
   return `
     <main class="agent-column">
       <header class="agent-header">
-        <div><span>Agent task</span><h1>${escapeHtml(state.task.artifactId ? artifactTypes[state.task.artifactId].title : 'New teaching task')}</h1></div>
+        <div><span>Agent task</span><h1>${escapeHtml(state.task.selectedScopeIds?.length ? 'Teaching content task' : 'New teaching task')}</h1></div>
         <button class="icon-button" aria-label="More options">${icon('more')}</button>
       </header>
       <div class="message-thread" id="message-thread">
@@ -325,53 +434,175 @@ function agentThread() {
         ${state.task.status === 'running' ? `<div class="agent-working"><span></span><span></span><span></span><p>Coordinating specialist tasks</p></div>` : ''}
       </div>
       <form class="workspace-composer" id="workspace-composer">
-        <input type="text" id="workspace-prompt" placeholder="${composerDisabled ? 'Complete the task card above to continue…' : 'Ask the agent to change or explain anything…'}" ${composerDisabled ? 'disabled' : ''} />
+        <input type="text" id="workspace-prompt" placeholder="${composerPlaceholder}" ${composerDisabled ? 'disabled' : ''} />
         <button type="submit" aria-label="Send message" ${composerDisabled ? 'disabled' : ''}>${icon('send', 18)}</button>
       </form>
     </main>`;
 }
 
-function taskContextPanel() {
+function taskBriefPanel() {
   const brief = state.task.brief;
+  const isReview = state.task.status === 'brief-review';
   return `
-    <section class="right-panel context-panel">
-      <header class="panel-header"><span>Task context</span><button class="icon-button">${icon('more')}</button></header>
+    <section class="right-panel context-panel brief-panel">
+      <header class="panel-header setup-header"><div><span>Workspace</span><strong>Task brief</strong></div><div class="setup-step">0 · Brief</div></header>
       <div class="source-card">
         <span>${icon('file', 20)}</span>
         <div><strong>Teaching material.pdf</strong><small>Source ready · Simulated</small></div>
       </div>
-      <div class="context-group">
-        <h3>Agent understanding <span class="context-status ${brief ? 'confirmed' : ''}">${brief ? 'Confirmed' : 'Needs input'}</span></h3>
-        <dl>
-          <div><dt>Class</dt><dd>${escapeHtml(brief?.gradeSubject || 'Inferred: middle school')}</dd></div>
-          <div><dt>Students</dt><dd>${escapeHtml(brief?.studentProfile || 'Not confirmed')}</dd></div>
-          <div><dt>Lesson</dt><dd>${escapeHtml(brief ? `${brief.duration} · ${brief.scenario}` : 'Not confirmed')}</dd></div>
-          <div><dt>Language</dt><dd>${escapeHtml(brief?.outputLanguage || 'Not confirmed')}</dd></div>
-          <div><dt>Devices</dt><dd>${escapeHtml(brief?.devices || 'Not confirmed')}</dd></div>
-          <div><dt>Outcome</dt><dd>${escapeHtml(brief?.desiredOutcome || 'Not confirmed')}</dd></div>
-        </dl>
-      </div>
-      <div class="context-note">${brief ? 'The brief is saved with this task. Confirm it in the conversation before the agent creates a plan.' : 'The agent asks for the minimum classroom information that materially changes the result.'}</div>
+      ${brief ? briefSummaryMarkup({ interactive: false, statusLabel: isReview ? 'Draft from conversation' : 'Confirmed' }) : `<div class="workspace-waiting">${icon('clock', 22)}<strong>Waiting for classroom context</strong><span>Answer the Agent in the conversation. The confirmed brief will appear here.</span></div>`}
+      <div class="context-note">${brief ? isReview ? 'This is a draft mirror. Confirm the intent in the conversation before scope analysis begins.' : 'This confirmed brief is shared by every result in the task.' : 'The workspace records confirmed decisions; it does not ask the questions.'}</div>
     </section>`;
 }
 
+function scopePanel() {
+  const visibleScopes = state.scopeSuggestions.filter((scope) => state.task.selectedScopeIds.includes(scope.id));
+  const awaitingConfirmation = !visibleScopes.length;
+  return `<section class="right-panel setup-panel scope-panel">
+    <header class="panel-header setup-header"><div><span>Confirmed state</span><strong>Content scope</strong></div><div class="setup-step">1 · Scope</div></header>
+    <div class="setup-body">
+      <div class="analysis-summary">${icon(awaitingConfirmation ? 'clock' : 'check', 18)}<div><strong>${awaitingConfirmation ? 'Waiting for scope confirmation' : `${visibleScopes.length} lesson units confirmed`}</strong><p>${awaitingConfirmation ? 'The Agent has proposed lesson boundaries in the conversation. Confirm your intent there.' : 'These boundaries are shared by every result in this task.'}</p></div></div>
+      ${awaitingConfirmation ? '' : `<div class="scope-list locked">
+        ${visibleScopes.map((scope, index) => `<label class="scope-card">
+          <span class="scope-check">${icon('check', 14)}</span>
+          <span class="scope-number">${String(index + 1).padStart(2, '0')}</span>
+          <span class="scope-copy"><strong>${escapeHtml(scope.title)}</strong><small>${escapeHtml(scope.source)} · ${scope.concepts} concepts · ${escapeHtml(scope.duration)}</small><em>${escapeHtml(scope.rationale)}</em></span>
+        </label>`).join('')}
+      </div>`}
+    </div>
+  </section>`;
+}
+
+function outputSelectionPanel() {
+  const scopeCount = state.task.selectedScopeIds.length;
+  return `<section class="right-panel setup-panel output-panel">
+    <header class="panel-header setup-header"><div><span>Desired results</span><strong>Choose what the Agent should produce</strong></div><div class="setup-step">2 · Outputs</div></header>
+    <form id="output-form" class="setup-body">
+      <div class="selection-note"><strong>Applied to ${scopeCount} selected lesson unit${scopeCount > 1 ? 's' : ''}</strong><span>Nothing is selected automatically. You can override individual lessons after this step.</span></div>
+      <div class="output-selection-grid">
+        ${Object.entries(artifactTypes).map(([id, output]) => `<label class="output-select-card">
+          <input type="checkbox" name="output" value="${id}" />
+          <span class="choice-icon">${icon(output.icon)}</span>
+          <span><strong>${escapeHtml(output.title)}</strong><small>${escapeHtml(output.description)}</small></span>
+          <i>${icon('check', 13)}</i>
+        </label>`).join('')}
+      </div>
+      <div class="output-actions"><button type="button" data-demo-action="Per-lesson overrides opened">Adjust per lesson</button><button class="primary-action" type="submit">Review task matrix ${icon('chevron', 15)}</button></div>
+    </form>
+  </section>`;
+}
+
+function matrixReviewPanel() {
+  const groups = state.task.selectedScopeIds.map((scopeId) => ({
+    scope: state.scopeSuggestions.find((item) => item.id === scopeId),
+    tasks: state.subtasks.filter((item) => item.scopeId === scopeId),
+  }));
+  return `<section class="right-panel setup-panel matrix-panel">
+    <header class="panel-header setup-header"><div><span>Task matrix</span><strong>${state.subtasks.length} results require confirmation</strong></div><div class="setup-step">3 · Confirm</div></header>
+    <div class="setup-body">
+      <div class="matrix-summary"><div><span>Lessons</span><strong>${groups.length}</strong></div><i>×</i><div><span>Result types</span><strong>${state.task.selectedOutputIds.length}</strong></div><i>=</i><div class="total"><span>Total results</span><strong>${state.subtasks.length}</strong></div></div>
+      <div class="matrix-groups">
+        ${groups.map(({ scope, tasks }) => `<section class="matrix-group"><header><strong>${escapeHtml(scope.title)}</strong><button data-demo-action="Lesson outputs edited">Edit</button></header><div>${tasks.map((task) => `<span>${icon(artifactTypes[task.outputId].icon, 14)}${escapeHtml(task.outputTitle)}</span>`).join('')}</div></section>`).join('')}
+      </div>
+      <div class="matrix-footer"><span>${icon('check', 15)} Only the confirmed matrix will be generated.</span><button class="primary-action" id="confirm-matrix" type="button">Confirm & start generation ${icon('chevron', 15)}</button></div>
+    </div>
+  </section>`;
+}
+
+function reviewChecklist(result) {
+  if (!result?.reviewBlocks?.length) return '';
+  const summary = getReviewSummary(state, result.id);
+  const selectedBlock = result.reviewBlocks.find((block) => block.id === state.selectedReviewBlockId);
+  return `<section class="review-checklist">
+    <header class="review-checklist-header">
+      <div><span>Review checkpoints</span><strong>${summary.mustReview + summary.recommended} need attention</strong></div>
+      <div class="review-summary-pills"><span class="danger">${summary.mustReview} must</span><span class="warning">${summary.recommended} suggested</span><span class="checked">${summary.autoPassed} checked</span><span class="approved">${summary.teacherApproved} approved</span></div>
+    </header>
+    <div class="review-block-list">
+      ${result.reviewBlocks.map((block) => {
+        const level = reviewLevelMeta[block.reviewLevel];
+        const source = provenanceMeta[block.provenance.type];
+        return `<button class="review-block ${level.tone} ${block.id === state.selectedReviewBlockId ? 'active' : ''}" data-review-block="${block.id}">
+          <span class="review-source-icon">${icon(source.icon, 14)}</span>
+          <span class="review-block-copy"><strong>${escapeHtml(block.title)}</strong><small>${escapeHtml(source.label)} · ${escapeHtml(block.provenance.source)}</small></span>
+          <span class="review-level ${level.tone}">${block.locked ? icon('check', 11) : ''}${escapeHtml(level.label)}</span>
+        </button>`;
+      }).join('')}
+    </div>
+    ${selectedBlock ? `<div class="review-evidence">
+      <div class="review-evidence-top"><span>${escapeHtml(provenanceMeta[selectedBlock.provenance.type].label)}</span><strong>${escapeHtml(selectedBlock.provenance.source)}</strong></div>
+      <blockquote>${escapeHtml(selectedBlock.provenance.excerpt)}</blockquote>
+      <div class="review-current-content"><span>Current content</span><p>${escapeHtml(selectedBlock.content)}</p></div>
+      <div class="review-check-note">${icon('check', 14)} ${escapeHtml(selectedBlock.checkNote)}</div>
+      <button class="review-in-chat-button" data-review-block="${selectedBlock.id}">${icon('spark', 14)} Review or adjust in conversation</button>
+    </div>` : '<div class="review-checklist-hint">Select a checkpoint to inspect its source, checks, and current content.</div>'}
+  </section>`;
+}
+
+function resultWorkspacePanel() {
+  const selectedTask = state.subtasks.find((item) => item.id === state.selectedWorkItemId) || state.subtasks[0];
+  const result = state.contentItems.find((item) => item.id === selectedTask?.id);
+  const completed = state.subtasks.filter((item) => item.status === 'complete').length;
+  const groups = getResultGroups(state);
+  const selectedGroup = groups.find((group) => group.id === selectedTask?.scopeId) || groups[0];
+  const selectedSummary = result ? getReviewSummary(state, result.id) : null;
+  const firstPendingBlock = result?.reviewBlocks?.find((block) => ['must-review', 'recommended'].includes(block.reviewLevel));
+  return `<section class="right-panel results-panel">
+    <header class="panel-header results-header"><div><span>Preview</span><strong>${completed} / ${state.subtasks.length} results ready</strong></div><button class="run-detail-button" data-section="run">${icon('clock', 14)} View execution</button></header>
+    <div class="result-group-bar" role="tablist" aria-label="Lesson result groups">
+      ${groups.map((group, index) => `<button role="tab" aria-selected="${group.id === selectedGroup?.id}" class="result-group-tab ${group.id === selectedGroup?.id ? 'active' : ''}" data-result-group="${group.id}">
+        <span>${String(index + 1).padStart(2, '0')}</span><strong>${escapeHtml(group.title)}</strong><small>${group.completedCount}/${group.tasks.length} ready · ${group.reviewCount} review</small>${group.newCount ? `<em>${group.newCount} New</em>` : ''}
+      </button>`).join('')}
+    </div>
+    <div class="result-group-context"><span>Results in this lesson</span><strong>${escapeHtml(selectedGroup?.title || '')}</strong></div>
+    <div class="result-tab-bar" role="tablist" aria-label="Results in selected lesson">
+      ${(selectedGroup?.tasks || []).map((item) => `<button role="tab" aria-selected="${item.id === selectedTask?.id}" class="result-tab ${item.status} ${item.id === selectedTask?.id ? 'active' : ''}" data-work-item="${item.id}">
+        <span>${state.contentItems.find((content) => content.id === item.id) ? `${getReviewSummary(state, item.id).mustReview + getReviewSummary(state, item.id).recommended} review points` : escapeHtml(item.outputType)}</span><strong>${escapeHtml(item.outputTitle)}</strong><em>${state.newResultIds.includes(item.id) ? 'New' : item.status}</em>
+      </button>`).join('')}
+    </div>
+    <div class="result-stage">
+      ${selectedTask ? `<header class="result-stage-header"><div><span>${escapeHtml(selectedTask.scopeTitle)}</span><h2>${escapeHtml(selectedTask.outputTitle)}</h2></div><div>${result ? `<span>Version ${result.version}</span><span class="result-review-state ${selectedSummary?.mustReview ? 'danger' : selectedSummary?.recommended ? 'warning' : 'approved'}">${selectedSummary?.mustReview ? 'Review required' : selectedSummary?.recommended ? 'Quick review' : 'Review complete'}</span><button class="icon-button" data-demo-action="Result exported" aria-label="Export result">${icon('download')}</button>` : `<span class="${selectedTask.status}">${selectedTask.status}</span>`}</div></header>` : ''}
+      ${result ? `${reviewChecklist(result)}${previewVisual(result.outputId)}
+        <div class="result-action-row"><button data-demo-action="Share link copied">${icon('link', 15)} Share</button><button data-demo-action="PPT embed prepared">${icon('download', 15)} Insert into PPT</button><button ${firstPendingBlock ? `data-review-block="${firstPendingBlock.id}"` : 'data-demo-action="All checkpoints reviewed"'}>${icon('spark', 15)} ${firstPendingBlock ? 'Review & adjust' : 'Review complete'}</button></div>` : `<div class="result-placeholder ${selectedTask?.status || 'queued'}"><span>${selectedTask?.status === 'running' ? '<i></i>' : icon('clock', 24)}</span><strong>${selectedTask?.status === 'running' ? 'Generating this result' : 'Waiting for its turn'}</strong><p>The tab will update when the result is ready. Your current preview will not be replaced by another completed result.</p></div>`}
+    </div>
+  </section>`;
+}
+
 function executionPanel() {
+  const completed = state.subtasks.filter((task) => task.status === 'complete').length;
+  const running = state.subtasks.filter((task) => task.status === 'running').length;
+  const outputCount = state.subtasks.filter((task) => task.kind === 'output').length;
+  const groups = state.subtasks.reduce((result, task) => {
+    const group = result.find((item) => item.name === task.group);
+    if (group) group.tasks.push(task);
+    else result.push({ name: task.group, tasks: [task] });
+    return result;
+  }, []);
+  const boardLabel = state.task.status === 'ready' ? 'Execution complete' : 'Automatic execution';
   return `
     <section class="right-panel execution-panel">
-      <header class="panel-header"><span>Execution</span><strong>${state.subtasks.filter((task) => task.status === 'complete').length} / ${state.subtasks.length}</strong></header>
-      <div class="execution-intro">
-        <span class="artifact-mini-icon">${icon(artifactTypes[state.task.artifactId].icon, 22)}</span>
-        <div><strong>${escapeHtml(artifactTypes[state.task.artifactId].title)}</strong><small>Agent-planned workflow</small></div>
+      <header class="panel-header execution-board-header"><div><span>${boardLabel}</span><strong>Internal work-item status</strong></div><div class="execution-header-actions"><span class="board-progress-number">${completed} / ${state.subtasks.length}</span><button class="close-execution-button" data-section="results" aria-label="Close execution">${icon('close', 14)} Back to results</button></div></header>
+      <div class="execution-board-body">
+        <div class="execution-summary">
+          <div><span>Work items</span><strong>${state.subtasks.length}</strong><small>Agent-split plan</small></div>
+          <div><span>Results</span><strong>${outputCount || 1}</strong><small>Classroom-ready</small></div>
+          <div><span>Active</span><strong>${running}</strong><small>${state.task.status === 'planned' ? 'Awaiting approval' : state.task.status === 'ready' ? 'All complete' : 'Automatic routing'}</small></div>
+        </div>
+        <div class="board-progress-track"><i style="width:${state.subtasks.length ? (completed / state.subtasks.length) * 100 : 0}%"></i></div>
+        <div class="work-group-list">
+          ${groups.map((group, groupIndex) => `<section class="work-group">
+            <header><div><span>${String(groupIndex + 1).padStart(2, '0')}</span><strong>${escapeHtml(group.name)}</strong></div><em>${group.tasks.filter((task) => task.status === 'complete').length}/${group.tasks.length}</em></header>
+            <div class="work-item-list">
+              ${group.tasks.map((task) => `<button class="work-item ${task.status}" data-demo-action="${escapeHtml(`${task.outputTitle} selected`)}">
+                <span class="task-status">${task.status === 'complete' ? icon('check', 14) : task.status === 'running' ? '<i></i>' : ''}</span>
+                <span class="work-item-copy"><strong>${escapeHtml(task.outputTitle)}</strong><small>${escapeHtml(task.agent)} · ${escapeHtml(task.model)}</small></span>
+                <em>${task.status}</em>
+              </button>`).join('')}
+            </div>
+          </section>`).join('')}
+        </div>
+        <div class="routing-note"><strong>${state.task.status === 'planned' ? 'Review before execution' : 'Cost-aware automatic routing'}</strong><p>${state.task.status === 'planned' ? 'The shared brief is reused across outputs. Approve the plan in the conversation to begin.' : 'Each work item is routed independently; routine progress stays on this board.'}</p></div>
       </div>
-      <div class="execution-list">
-        ${state.subtasks.map((task) => `
-          <div class="execution-task ${task.status}">
-            <span class="task-status">${task.status === 'complete' ? icon('check', 15) : task.status === 'running' ? '<i></i>' : ''}</span>
-            <div><strong>${escapeHtml(task.title)}</strong><small>${escapeHtml(task.agent)} · ${escapeHtml(task.model)}</small></div>
-            <em>${task.status}</em>
-          </div>`).join('')}
-      </div>
-      <div class="routing-note"><strong>Cost-aware routing</strong><p>Each subtask is assigned to the smallest capable specialist. This execution is simulated.</p></div>
     </section>`;
 }
 
@@ -471,8 +702,10 @@ function contentLibraryPanel() {
   </section>`;
 }
 
-function previewVisual() {
-  const id = state.artifact.id;
+function previewVisual(outputId = state.contentItems.find((item) => item.id === state.selectedWorkItemId)?.outputId || 'concept-demo') {
+  const id = outputId;
+  const selectedResult = state.contentItems.find((item) => item.id === state.selectedWorkItemId);
+  const isRevised = Boolean(selectedResult?.revised);
   if (id === 'pre-class') {
     return `<div class="preview-canvas diagnostic-preview">
       <div class="preview-topline"><span>Question 3 of 6</span><em>02:18</em></div>
@@ -497,7 +730,7 @@ function previewVisual() {
       <button>Reveal reasoning</button>
     </div>`;
   }
-  return `<div class="preview-canvas concept-preview ${state.artifact.revised ? 'revised' : ''}">
+  return `<div class="preview-canvas concept-preview ${isRevised ? 'revised' : ''}">
     <div class="concept-toolbar"><span>Interactive concept</span><div><i></i><i></i><i></i></div></div>
     <div class="concept-stage">
       <span class="concept-node node-one">Input</span>
@@ -506,7 +739,7 @@ function previewVisual() {
       <svg viewBox="0 0 500 220" aria-hidden="true"><path d="M112 94 C190 18 282 18 366 88"/><path d="M374 112 C294 198 190 198 112 122"/></svg>
       <div class="stage-core">${icon('orbit', 42)}<strong>Explore</strong></div>
     </div>
-    <div class="concept-controls"><button>${icon('play', 14)} Play</button><input type="range" min="0" max="100" value="${state.artifact.revised ? 72 : 48}" aria-label="Concept variable"/><span>Variable</span></div>
+    <div class="concept-controls"><button>${icon('play', 14)} Play</button><input type="range" min="0" max="100" value="${isRevised ? 72 : 48}" aria-label="Concept variable"/><span>Variable</span></div>
   </div>`;
 }
 
@@ -536,10 +769,14 @@ function artifactPanel() {
 
 function rightPanel() {
   if (state.workspace.activeSection === 'data') return dataDashboardPanel();
-  if (['briefing', 'brief-review', 'clarifying'].includes(state.task.status)) return taskContextPanel();
-  if (state.task.status === 'planned' || (state.task.status === 'running' && state.contentItems.length === 0)) return executionPanel();
-  if (state.contentItems.length > 0) return contentLibraryPanel();
-  return taskContextPanel();
+  if (['briefing', 'brief-review'].includes(state.task.status)) return taskBriefPanel();
+  if (state.workspace.activeSection === 'brief') return taskBriefPanel();
+  if (state.task.status === 'scope-review') return scopePanel();
+  if (['output-selection', 'matrix-review'].includes(state.task.status)) return scopePanel();
+  if (state.workspace.activeSection === 'scope') return scopePanel();
+  if (state.workspace.activeSection === 'run') return executionPanel();
+  if (state.subtasks.length && ['planned', 'running', 'ready'].includes(state.task.status)) return resultWorkspacePanel();
+  return taskBriefPanel();
 }
 
 function renderWorkspace() {
@@ -664,23 +901,72 @@ function bindWorkspaceEvents() {
     renderWorkspace();
   });
 
-  document.querySelectorAll('[data-artifact]').forEach((button) => {
+  document.querySelector('#scope-form')?.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const selected = [...new FormData(event.currentTarget).getAll('scope')];
+    if (!selected.length) return showToast('Select at least one lesson unit');
+    state = confirmScope(state, selected);
+    renderWorkspace();
+  });
+
+  document.querySelector('#output-form')?.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const selected = [...new FormData(event.currentTarget).getAll('output')];
+    if (!selected.length) return showToast('Choose at least one result type');
+    state = confirmOutputs(state, selected);
+    renderWorkspace();
+  });
+
+  document.querySelector('#confirm-matrix')?.addEventListener('click', () => {
+    state = confirmTaskMatrix(state);
+    startSimulatedExecution();
+  });
+
+  document.querySelectorAll('[data-work-item]').forEach((button) => {
     button.addEventListener('click', () => {
-      state = selectArtifact(state, button.dataset.artifact);
+      state = selectWorkItem(state, button.dataset.workItem);
       renderWorkspace();
     });
   });
 
-  document.querySelector('#approve-plan')?.addEventListener('click', startSimulatedExecution);
+  document.querySelectorAll('[data-result-group]').forEach((button) => {
+    button.addEventListener('click', () => {
+      state = selectResultGroup(state, button.dataset.resultGroup);
+      renderWorkspace();
+    });
+  });
 
-  document.querySelector('#apply-revision')?.addEventListener('click', () => {
-    state = applyRevision(state);
+  document.querySelectorAll('[data-review-block]').forEach((button) => {
+    button.addEventListener('click', () => {
+      state = selectReviewBlock(state, button.dataset.reviewBlock);
+      renderWorkspace();
+    });
+  });
+
+  document.querySelectorAll('[data-review-feedback]').forEach((button) => {
+    button.addEventListener('click', () => {
+      const blockId = button.dataset.reviewBlockId;
+      state = button.dataset.reviewFeedback === 'approve'
+        ? approveReviewBlock(state, blockId)
+        : requestReviewRevision(state, blockId, button.dataset.reviewFeedback);
+      renderWorkspace();
+    });
+  });
+
+  document.querySelector('#accept-review-revision')?.addEventListener('click', () => {
+    state = acceptReviewRevision(state);
+    renderWorkspace();
+  });
+
+  document.querySelector('#reject-review-revision')?.addEventListener('click', () => {
+    state = rejectReviewRevision(state);
     renderWorkspace();
   });
 
   document.querySelectorAll('[data-open-content]').forEach((button) => {
     button.addEventListener('click', () => {
       state = selectContent(state, button.dataset.openContent);
+      state = setWorkspaceSection(state, 'result');
       renderWorkspace();
     });
   });
@@ -694,6 +980,11 @@ function bindWorkspaceEvents() {
 
   document.querySelector('#revise-content')?.addEventListener('click', () => {
     state = reviseContent(state);
+    renderWorkspace();
+  });
+
+  document.querySelector('#revise-result')?.addEventListener('click', () => {
+    state = reviseContent(state, state.selectedWorkItemId);
     renderWorkspace();
   });
 
